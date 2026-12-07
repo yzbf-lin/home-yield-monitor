@@ -1,0 +1,25 @@
+# Local runtime data, cookies & logs (never commit user databases or credentials)
+/data/
+/logs/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Compiled binaries & Windows shortcuts
+/home-viewer.exe
+/*.lnk
+*.exe
+*.msi
+*.dmg
+*.app
+src-tauri/target/
+src-tauri/gen/
+
+# Local process manager & editor files
+.service-console.json
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/

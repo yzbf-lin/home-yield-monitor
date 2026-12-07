@@ -1,0 +1,205 @@
+name: Release (Windows & macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Verify Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate frontend JS syntax
+        run: node --check frontend/app.js
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Run Rust tests
+        working-directory: src-tauri
+        run: cargo test -- --nocapture
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - label: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - label: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          key: ${{ matrix.target }}
+
+      - name: Install Tauri CLI v2
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: Build Tauri bundles (Windows)
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        env:
+          CI: "true"
+        run: tauri build --target ${{ matrix.target }} --bundles nsis,msi
+
+      - name: Collect Windows release assets
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          $out = "release-assets"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+
+          $relDir = "src-tauri/target/${{ matrix.target }}/release"
+          Copy-Item "$relDir/home-viewer.exe" "$out/HomeViewer_${ver}_windows-x64-portable.exe" -Force
+
+          Get-ChildItem "$relDir/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$out/HomeViewer_${ver}_windows-x64-setup.exe" -Force
+          }
+          Get-ChildItem "$relDir/bundle/msi/*.msi" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$out/HomeViewer_${ver}_windows-x64.msi" -Force
+          }
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Build Tauri bundles (macOS)
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        env:
+          CI: "true"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          # Retry once on transient macOS hdiutil "Resource busy" flakiness during DMG creation
+          if ! tauri build --target ${{ matrix.target }} --bundles app,dmg; then
+            echo "First macOS bundle attempt failed, retrying after 5s..."
+            sleep 5
+            tauri build --target ${{ matrix.target }} --bundles app,dmg
+          fi
+
+      - name: Collect macOS release assets
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}"
+          VER="${TAG#v}"
+          OUT="release-assets"
+          mkdir -p "$OUT"
+
+          REL_DIR="src-tauri/target/${{ matrix.target }}/release"
+          for dmg in "$REL_DIR"/bundle/dmg/*.dmg; do
+            if [ -f "$dmg" ]; then
+              cp "$dmg" "$OUT/HomeViewer_${VER}_${{ matrix.label }}.dmg"
+            fi
+          done
+          if [ -d "$REL_DIR/bundle/macos/HomeViewer.app" ]; then
+            tar -czf "$OUT/HomeViewer_${VER}_${{ matrix.label }}.app.tar.gz" -C "$REL_DIR/bundle/macos" "HomeViewer.app"
+          fi
+          ls -lh "$OUT"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.label }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: all-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Create & publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "HomeViewer ${{ steps.meta.outputs.tag }} (Windows & macOS)"
+          draft: false
+          prerelease: false
+          files: all-assets/*
+          body: |
+            ## 小区租售比日度监测台（HomeViewer ${{ steps.meta.outputs.tag }}）
+
+            基于 **Tauri v2（Rust + 原生系统 WebView）** 构建的零 Python 跨平台桌面应用，持续追踪全国 600+ 城市指定住宅与公寓小区的**毛/净年化租售比**、挂牌单价分布、区域横向对比与历史走势。
+
+            ### 下载说明
+            - **Windows (x64)**
+              - `HomeViewer_*_windows-x64-setup.exe`：NSIS 安装版（当前用户安装，无需管理员权限）
+              - `HomeViewer_*_windows-x64.msi`：Windows Installer 安装包
+              - `HomeViewer_*_windows-x64-portable.exe`：免安装单文件绿色版
+            - **macOS (Apple Silicon M1/M2/M3/M4)**
+              - `HomeViewer_*_macos-arm64.dmg` / `.app.tar.gz`
+            - **macOS (Intel x64)**
+              - `HomeViewer_*_macos-x64.dmg` / `.app.tar.gz`
+            - **校验文件**：`SHA256SUMS.txt`
+
+            > **macOS 首次打开提示**：因未配置 Apple 付费公证签名，如系统提示“已损坏”或“无法验证开发者”，请在终端执行一次 `xattr -cr /Applications/HomeViewer.app` 后正常打开。
+
+            ### 核心特性
+            - **7 大房源平台分泳道串行采集**：房天下、幸福里（零验证码纯 JSON）、917房产网、我爱我家、贝壳找房（本机用户 Cookie 解锁）、安居客移动、58同城移动 + 链家/贝壳公开体量。
+            - **实时健康遥测与容错**：单站串行礼貌抖动限速、自动熔断与冷却半开恢复、Pass-2 跨源去重、当日正常快照防覆盖保护。
+            - **本地 Cookie 自主管理**：在顶栏「数据源」弹窗中粘贴/验证/清除本机浏览器 Cookie（仅存本地 SQLite，绝不自动读取浏览器数据库，绝不绕过验证码）。
+            - **液态玻璃（Liquid Glass）界面**：6 套主流官方配色 + 亮/暗/跟随系统三态切换，内置近 12 个月官方月度房价走势与净回报实时试算器。

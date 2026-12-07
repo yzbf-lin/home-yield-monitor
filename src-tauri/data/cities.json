@@ -1,0 +1,2901 @@
+{
+  "北京": {
+    "fang_code": "bj",
+    "province": "直辖市",
+    "lianjia_code": "bj",
+    "lianjia_city_id": 110000,
+    "fc917_code": "bj",
+    "code_5i5j": "bj",
+    "anjuke_code": "bj"
+  },
+  "上海": {
+    "fang_code": "sh",
+    "province": "直辖市",
+    "lianjia_code": "sh",
+    "lianjia_city_id": 310000,
+    "fc917_code": "shanghai",
+    "code_5i5j": "sh",
+    "anjuke_code": "sh"
+  },
+  "天津": {
+    "fang_code": "tj",
+    "province": "直辖市",
+    "lianjia_code": "tj",
+    "lianjia_city_id": 120000,
+    "fc917_code": "tj",
+    "code_5i5j": "tj",
+    "anjuke_code": "tj"
+  },
+  "重庆": {
+    "fang_code": "cq",
+    "province": "直辖市",
+    "lianjia_code": "cq",
+    "lianjia_city_id": 500000,
+    "fc917_code": "cq",
+    "anjuke_code": "cq"
+  },
+  "合肥": {
+    "fang_code": "hf",
+    "province": "安徽",
+    "lianjia_code": "hf",
+    "lianjia_city_id": 340100,
+    "fc917_code": "hf",
+    "anjuke_code": "hf"
+  },
+  "芜湖": {
+    "fang_code": "wuhu",
+    "province": "安徽",
+    "fc917_code": "wuhu"
+  },
+  "淮南": {
+    "fang_code": "huainan",
+    "province": "安徽",
+    "fc917_code": "huainan"
+  },
+  "蚌埠": {
+    "fang_code": "bengbu",
+    "province": "安徽",
+    "fc917_code": "bengbu"
+  },
+  "阜阳": {
+    "fang_code": "fuyang",
+    "province": "安徽",
+    "fc917_code": "fy"
+  },
+  "安庆": {
+    "fang_code": "anqing",
+    "province": "安徽",
+    "fc917_code": "anqing"
+  },
+  "巢湖": {
+    "fang_code": "chaohu",
+    "province": "安徽"
+  },
+  "滁州": {
+    "fang_code": "chuzhou",
+    "province": "安徽",
+    "fc917_code": "chuzhou"
+  },
+  "六安": {
+    "fang_code": "luan",
+    "province": "安徽",
+    "fc917_code": "la"
+  },
+  "铜陵": {
+    "fang_code": "tongling",
+    "province": "安徽",
+    "fc917_code": "tongling"
+  },
+  "淮北": {
+    "fang_code": "huaibei",
+    "province": "安徽",
+    "fc917_code": "huaibei"
+  },
+  "宣城": {
+    "fang_code": "xuancheng",
+    "province": "安徽",
+    "fc917_code": "xuancheng"
+  },
+  "黄山": {
+    "fang_code": "huangshan",
+    "province": "安徽",
+    "fc917_code": "huangshan"
+  },
+  "宿州": {
+    "fang_code": "ahsuzhou",
+    "province": "安徽",
+    "fc917_code": "suzhou"
+  },
+  "亳州": {
+    "fang_code": "bozhou",
+    "province": "安徽",
+    "fc917_code": "bozhou"
+  },
+  "马鞍山": {
+    "fang_code": "mas",
+    "province": "安徽",
+    "fc917_code": "mas"
+  },
+  "池州": {
+    "fang_code": "chizhou",
+    "province": "安徽",
+    "fc917_code": "chizhou"
+  },
+  "广德": {
+    "fang_code": "guangde",
+    "province": "安徽"
+  },
+  "桐城": {
+    "fang_code": "tongcheng",
+    "province": "安徽"
+  },
+  "霍邱": {
+    "fang_code": "huoqiu",
+    "province": "安徽"
+  },
+  "当涂": {
+    "fang_code": "dangtu",
+    "province": "安徽"
+  },
+  "长丰": {
+    "fang_code": "ahcf",
+    "province": "安徽"
+  },
+  "怀远": {
+    "fang_code": "huaiyuan",
+    "province": "安徽"
+  },
+  "五河": {
+    "fang_code": "wuhe",
+    "province": "安徽"
+  },
+  "固镇": {
+    "fang_code": "guzhen",
+    "province": "安徽"
+  },
+  "繁昌": {
+    "fang_code": "fanchang",
+    "province": "安徽"
+  },
+  "全椒": {
+    "fang_code": "quanjiao",
+    "province": "安徽"
+  },
+  "蒙城": {
+    "fang_code": "mengcheng",
+    "province": "安徽"
+  },
+  "澳门": {
+    "fang_code": "macau",
+    "province": "澳门"
+  },
+  "涪陵": {
+    "fang_code": "fuling",
+    "province": "重庆"
+  },
+  "合川": {
+    "fang_code": "hechuan",
+    "province": "重庆"
+  },
+  "丰都": {
+    "fang_code": "fengdu",
+    "province": "重庆"
+  },
+  "江津": {
+    "fang_code": "cqjiangjin",
+    "province": "重庆"
+  },
+  "铜梁": {
+    "fang_code": "cqtongliang",
+    "province": "重庆"
+  },
+  "长寿": {
+    "fang_code": "cqchangshou",
+    "province": "重庆"
+  },
+  "南川": {
+    "fang_code": "cqnanchuan",
+    "province": "重庆"
+  },
+  "永川": {
+    "fang_code": "yongchuan",
+    "province": "重庆"
+  },
+  "大足": {
+    "fang_code": "cqdazu",
+    "province": "重庆"
+  },
+  "璧山": {
+    "fang_code": "cqbishan",
+    "province": "重庆"
+  },
+  "潼南": {
+    "fang_code": "cqtongnan",
+    "province": "重庆"
+  },
+  "福州": {
+    "fang_code": "fz",
+    "province": "福建",
+    "lianjia_code": "fz",
+    "lianjia_city_id": 350100,
+    "fc917_code": "fz",
+    "anjuke_code": "fz"
+  },
+  "厦门": {
+    "fang_code": "xm",
+    "province": "福建",
+    "lianjia_code": "xm",
+    "lianjia_city_id": 350200,
+    "fc917_code": "xm",
+    "anjuke_code": "xm"
+  },
+  "泉州": {
+    "fang_code": "qz",
+    "province": "福建",
+    "lianjia_code": "quanzhou",
+    "lianjia_city_id": 350500,
+    "fc917_code": "qz",
+    "anjuke_code": "quanzhou"
+  },
+  "莆田": {
+    "fang_code": "putian",
+    "province": "福建",
+    "fc917_code": "pt"
+  },
+  "漳州": {
+    "fang_code": "zhangzhou",
+    "province": "福建",
+    "lianjia_code": "zhangzhou",
+    "lianjia_city_id": 350600,
+    "fc917_code": "zz"
+  },
+  "龙岩": {
+    "fang_code": "longyan",
+    "province": "福建",
+    "fc917_code": "ly"
+  },
+  "三明": {
+    "fang_code": "sanming",
+    "province": "福建",
+    "fc917_code": "sm"
+  },
+  "南平": {
+    "fang_code": "nanping",
+    "province": "福建",
+    "fc917_code": "np"
+  },
+  "宁德": {
+    "fang_code": "ningde",
+    "province": "福建",
+    "fc917_code": "nd"
+  },
+  "平潭": {
+    "fang_code": "pingtan",
+    "province": "福建"
+  },
+  "福清": {
+    "fang_code": "fq",
+    "province": "福建"
+  },
+  "南安": {
+    "fang_code": "nanan",
+    "province": "福建"
+  },
+  "惠安": {
+    "fang_code": "huian",
+    "province": "福建"
+  },
+  "长乐": {
+    "fang_code": "changle",
+    "province": "福建"
+  },
+  "石狮": {
+    "fang_code": "shishi",
+    "province": "福建"
+  },
+  "安溪": {
+    "fang_code": "fjax",
+    "province": "福建"
+  },
+  "连江": {
+    "fang_code": "lianjiang",
+    "province": "福建"
+  },
+  "永春": {
+    "fang_code": "yongchun",
+    "province": "福建"
+  },
+  "罗源": {
+    "fang_code": "luoyuan",
+    "province": "福建"
+  },
+  "闽清": {
+    "fang_code": "minqing",
+    "province": "福建"
+  },
+  "永泰": {
+    "fang_code": "yongtai",
+    "province": "福建"
+  },
+  "泉港": {
+    "fang_code": "quangang",
+    "province": "福建"
+  },
+  "福安": {
+    "fang_code": "fuan",
+    "province": "福建"
+  },
+  "永安": {
+    "fang_code": "ya",
+    "province": "福建"
+  },
+  "德化": {
+    "fang_code": "dh",
+    "province": "福建"
+  },
+  "晋江": {
+    "fang_code": "jinjiang",
+    "province": "福建"
+  },
+  "广州": {
+    "fang_code": "gz",
+    "province": "广东",
+    "lianjia_code": "gz",
+    "lianjia_city_id": 440100,
+    "fc917_code": "gz",
+    "anjuke_code": "gz"
+  },
+  "深圳": {
+    "fang_code": "sz",
+    "province": "广东",
+    "lianjia_code": "sz",
+    "lianjia_city_id": 440300,
+    "fc917_code": "sz",
+    "anjuke_code": "sz"
+  },
+  "东莞": {
+    "fang_code": "dg",
+    "province": "广东",
+    "lianjia_code": "dg",
+    "lianjia_city_id": 441900,
+    "fc917_code": "dg",
+    "anjuke_code": "dg"
+  },
+  "珠海": {
+    "fang_code": "zh",
+    "province": "广东",
+    "lianjia_code": "zh",
+    "lianjia_city_id": 440400,
+    "fc917_code": "zh",
+    "anjuke_code": "zh"
+  },
+  "中山": {
+    "fang_code": "zs",
+    "province": "广东",
+    "lianjia_code": "zs",
+    "lianjia_city_id": 442000,
+    "fc917_code": "zs",
+    "anjuke_code": "zs"
+  },
+  "佛山": {
+    "fang_code": "fs",
+    "province": "广东",
+    "lianjia_code": "fs",
+    "lianjia_city_id": 440600,
+    "fc917_code": "fs",
+    "anjuke_code": "fs"
+  },
+  "惠州": {
+    "fang_code": "huizhou",
+    "province": "广东",
+    "lianjia_code": "hui",
+    "lianjia_city_id": 441300,
+    "fc917_code": "huizhou",
+    "anjuke_code": "huizhou"
+  },
+  "江门": {
+    "fang_code": "jm",
+    "province": "广东",
+    "fc917_code": "jm"
+  },
+  "汕头": {
+    "fang_code": "st",
+    "province": "广东",
+    "fc917_code": "st"
+  },
+  "清远": {
+    "fang_code": "qingyuan",
+    "province": "广东",
+    "fc917_code": "qingyuan"
+  },
+  "肇庆": {
+    "fang_code": "zhaoqing",
+    "province": "广东",
+    "fc917_code": "zq"
+  },
+  "阳江": {
+    "fang_code": "yangjiang",
+    "province": "广东",
+    "fc917_code": "yj"
+  },
+  "茂名": {
+    "fang_code": "maoming",
+    "province": "广东",
+    "fc917_code": "mm"
+  },
+  "湛江": {
+    "fang_code": "zj",
+    "province": "广东",
+    "fc917_code": "zhanjiang"
+  },
+  "梅州": {
+    "fang_code": "meizhou",
+    "province": "广东",
+    "fc917_code": "mz"
+  },
+  "揭阳": {
+    "fang_code": "jieyang",
+    "province": "广东",
+    "fc917_code": "jy"
+  },
+  "河源": {
+    "fang_code": "heyuan",
+    "province": "广东",
+    "fc917_code": "heyuan"
+  },
+  "汕尾": {
+    "fang_code": "shanwei",
+    "province": "广东",
+    "fc917_code": "sw"
+  },
+  "阳春": {
+    "fang_code": "yangchun",
+    "province": "广东"
+  },
+  "开平": {
+    "fang_code": "kaiping",
+    "province": "广东"
+  },
+  "云浮": {
+    "fang_code": "yunfu",
+    "province": "广东",
+    "fc917_code": "yf"
+  },
+  "潮州": {
+    "fang_code": "chaozhou",
+    "province": "广东",
+    "fc917_code": "chaozhou"
+  },
+  "韶关": {
+    "fang_code": "shaoguan",
+    "province": "广东",
+    "fc917_code": "sg"
+  },
+  "顺德": {
+    "fang_code": "shunde",
+    "province": "广东"
+  },
+  "台山": {
+    "fang_code": "taishan",
+    "province": "广东"
+  },
+  "恩平": {
+    "fang_code": "enping",
+    "province": "广东"
+  },
+  "惠东": {
+    "fang_code": "huidong",
+    "province": "广东"
+  },
+  "龙门": {
+    "fang_code": "gdlm",
+    "province": "广东"
+  },
+  "博罗": {
+    "fang_code": "boluo",
+    "province": "广东"
+  },
+  "普宁": {
+    "fang_code": "puning",
+    "province": "广东"
+  },
+  "新丰": {
+    "fang_code": "xf",
+    "province": "广东"
+  },
+  "雷州": {
+    "fang_code": "leizhou",
+    "province": "广东"
+  },
+  "鹤山": {
+    "fang_code": "heshan",
+    "province": "广东"
+  },
+  "南宁": {
+    "fang_code": "nn",
+    "province": "广西",
+    "lianjia_code": "nn",
+    "lianjia_city_id": 450100,
+    "fc917_code": "nn",
+    "anjuke_code": "nn"
+  },
+  "柳州": {
+    "fang_code": "liuzhou",
+    "province": "广西",
+    "fc917_code": "liuzhou"
+  },
+  "桂林": {
+    "fang_code": "guilin",
+    "province": "广西",
+    "fc917_code": "gl"
+  },
+  "玉林": {
+    "fang_code": "yl",
+    "province": "广西",
+    "fc917_code": "yulin"
+  },
+  "贵港": {
+    "fang_code": "guigang",
+    "province": "广西",
+    "fc917_code": "gg"
+  },
+  "北海": {
+    "fang_code": "bh",
+    "province": "广西",
+    "fc917_code": "bh"
+  },
+  "河池": {
+    "fang_code": "hechi",
+    "province": "广西",
+    "fc917_code": "hc"
+  },
+  "百色": {
+    "fang_code": "baise",
+    "province": "广西",
+    "fc917_code": "baise"
+  },
+  "梧州": {
+    "fang_code": "wuzhou",
+    "province": "广西",
+    "fc917_code": "wuzhou"
+  },
+  "贺州": {
+    "fang_code": "hezhou",
+    "province": "广西",
+    "fc917_code": "hezhou"
+  },
+  "钦州": {
+    "fang_code": "qinzhou",
+    "province": "广西",
+    "fc917_code": "qinzhou"
+  },
+  "防城港": {
+    "fang_code": "fangchenggang",
+    "province": "广西",
+    "fc917_code": "fcg"
+  },
+  "来宾": {
+    "fang_code": "laibin",
+    "province": "广西",
+    "fc917_code": "lb"
+  },
+  "崇左": {
+    "fang_code": "chongzuo",
+    "province": "广西",
+    "fc917_code": "chongzuo"
+  },
+  "横县": {
+    "fang_code": "hengxian",
+    "province": "广西"
+  },
+  "宾阳": {
+    "fang_code": "gxby",
+    "province": "广西"
+  },
+  "邕宁": {
+    "fang_code": "yongning",
+    "province": "广西"
+  },
+  "东兴": {
+    "fang_code": "dongxing",
+    "province": "广西"
+  },
+  "钟山": {
+    "fang_code": "zhongshan",
+    "province": "广西"
+  },
+  "贵阳": {
+    "fang_code": "gy",
+    "province": "贵州",
+    "lianjia_code": "gy",
+    "lianjia_city_id": 520100,
+    "fc917_code": "gy",
+    "anjuke_code": "gy"
+  },
+  "遵义": {
+    "fang_code": "zunyi",
+    "province": "贵州",
+    "fc917_code": "zunyi"
+  },
+  "黔东南": {
+    "fang_code": "qiandongnan",
+    "province": "贵州"
+  },
+  "安顺": {
+    "fang_code": "anshun",
+    "province": "贵州",
+    "fc917_code": "anshun"
+  },
+  "黔南": {
+    "fang_code": "qiannan",
+    "province": "贵州"
+  },
+  "毕节": {
+    "fang_code": "bijie",
+    "province": "贵州",
+    "fc917_code": "bijie"
+  },
+  "铜仁": {
+    "fang_code": "tongren",
+    "province": "贵州",
+    "fc917_code": "tr"
+  },
+  "六盘水": {
+    "fang_code": "liupanshui",
+    "province": "贵州",
+    "fc917_code": "lps"
+  },
+  "黔西南": {
+    "fang_code": "qianxinan",
+    "province": "贵州"
+  },
+  "开阳": {
+    "fang_code": "kaiyang",
+    "province": "贵州"
+  },
+  "修文": {
+    "fang_code": "xiuwen",
+    "province": "贵州"
+  },
+  "清镇": {
+    "fang_code": "qingzhen",
+    "province": "贵州"
+  },
+  "兰州": {
+    "fang_code": "lz",
+    "province": "甘肃",
+    "lianjia_code": "lz",
+    "lianjia_city_id": 620100,
+    "fc917_code": "lz",
+    "anjuke_code": "lz"
+  },
+  "张掖": {
+    "fang_code": "zhangye",
+    "province": "甘肃",
+    "fc917_code": "zhangye"
+  },
+  "天水": {
+    "fang_code": "tianshui",
+    "province": "甘肃",
+    "fc917_code": "tianshui"
+  },
+  "庆阳": {
+    "fang_code": "qingyang",
+    "province": "甘肃",
+    "fc917_code": "qingyang"
+  },
+  "平凉": {
+    "fang_code": "pingliang",
+    "province": "甘肃",
+    "fc917_code": "pl"
+  },
+  "酒泉": {
+    "fang_code": "jiuquan",
+    "province": "甘肃",
+    "fc917_code": "jq"
+  },
+  "白银": {
+    "fang_code": "baiyin",
+    "province": "甘肃",
+    "fc917_code": "by"
+  },
+  "武威": {
+    "fang_code": "wuwei",
+    "province": "甘肃",
+    "fc917_code": "wuwei"
+  },
+  "金昌": {
+    "fang_code": "jinchang",
+    "province": "甘肃",
+    "fc917_code": "jinchang"
+  },
+  "陇南": {
+    "fang_code": "longnan",
+    "province": "甘肃",
+    "fc917_code": "longnan"
+  },
+  "嘉峪关": {
+    "fang_code": "jiayuguan",
+    "province": "甘肃",
+    "fc917_code": "jyg"
+  },
+  "定西": {
+    "fang_code": "dingxi",
+    "province": "甘肃",
+    "fc917_code": "dx"
+  },
+  "甘南": {
+    "fang_code": "gannan",
+    "province": "甘肃"
+  },
+  "临夏": {
+    "fang_code": "linxia",
+    "province": "甘肃"
+  },
+  "永登": {
+    "fang_code": "yongdeng",
+    "province": "甘肃"
+  },
+  "榆中": {
+    "fang_code": "yuzhong",
+    "province": "甘肃"
+  },
+  "海南": {
+    "fang_code": "hn",
+    "province": "海南"
+  },
+  "三亚": {
+    "fang_code": "sanya",
+    "province": "海南",
+    "lianjia_code": "san",
+    "lianjia_city_id": 460200,
+    "fc917_code": "sanya"
+  },
+  "东方": {
+    "fang_code": "dongfang",
+    "province": "海南"
+  },
+  "儋州": {
+    "fang_code": "danzhou",
+    "province": "海南",
+    "fc917_code": "danzhou"
+  },
+  "万宁": {
+    "fang_code": "wanning",
+    "province": "海南"
+  },
+  "文昌": {
+    "fang_code": "wenchang",
+    "province": "海南"
+  },
+  "琼海": {
+    "fang_code": "qionghai",
+    "province": "海南"
+  },
+  "郑州": {
+    "fang_code": "zz",
+    "province": "河南",
+    "lianjia_code": "zz",
+    "lianjia_city_id": 410100,
+    "fc917_code": "zhengzhou",
+    "anjuke_code": "zz"
+  },
+  "洛阳": {
+    "fang_code": "ly",
+    "province": "河南",
+    "fc917_code": "luoyang"
+  },
+  "焦作": {
+    "fang_code": "jiaozuo",
+    "province": "河南",
+    "fc917_code": "jiaozuo"
+  },
+  "平顶山": {
+    "fang_code": "pingdingshan",
+    "province": "河南",
+    "fc917_code": "pds"
+  },
+  "驻马店": {
+    "fang_code": "zhumadian",
+    "province": "河南",
+    "fc917_code": "zmd"
+  },
+  "新乡": {
+    "fang_code": "xx",
+    "province": "河南",
+    "fc917_code": "xx"
+  },
+  "南阳": {
+    "fang_code": "nanyang",
+    "province": "河南",
+    "fc917_code": "ny"
+  },
+  "信阳": {
+    "fang_code": "xinyang",
+    "province": "河南",
+    "fc917_code": "xy"
+  },
+  "开封": {
+    "fang_code": "kaifeng",
+    "province": "河南",
+    "fc917_code": "kaifeng"
+  },
+  "漯河": {
+    "fang_code": "luohe",
+    "province": "河南",
+    "fc917_code": "luohe"
+  },
+  "安阳": {
+    "fang_code": "anyang",
+    "province": "河南",
+    "fc917_code": "ay"
+  },
+  "商丘": {
+    "fang_code": "shangqiu",
+    "province": "河南",
+    "fc917_code": "sq"
+  },
+  "周口": {
+    "fang_code": "zhoukou",
+    "province": "河南",
+    "fc917_code": "zk"
+  },
+  "许昌": {
+    "fang_code": "xuchang",
+    "province": "河南",
+    "fc917_code": "xc"
+  },
+  "濮阳": {
+    "fang_code": "puyang",
+    "province": "河南"
+  },
+  "三门峡": {
+    "fang_code": "sanmenxia",
+    "province": "河南",
+    "fc917_code": "smx"
+  },
+  "鹤壁": {
+    "fang_code": "hebi",
+    "province": "河南",
+    "fc917_code": "hebi"
+  },
+  "汝州": {
+    "fang_code": "ruzhou",
+    "province": "河南"
+  },
+  "济源": {
+    "fang_code": "jiyuan",
+    "province": "河南"
+  },
+  "鄢陵": {
+    "fang_code": "yanling",
+    "province": "河南"
+  },
+  "禹州": {
+    "fang_code": "hnyz",
+    "province": "河南"
+  },
+  "长葛": {
+    "fang_code": "changge",
+    "province": "河南"
+  },
+  "巩义": {
+    "fang_code": "gongyi",
+    "province": "河南"
+  },
+  "新郑": {
+    "fang_code": "xinzheng",
+    "province": "河南"
+  },
+  "荥阳": {
+    "fang_code": "xingyang",
+    "province": "河南"
+  },
+  "伊川": {
+    "fang_code": "yichuan",
+    "province": "河南"
+  },
+  "偃师": {
+    "fang_code": "yanshi",
+    "province": "河南"
+  },
+  "中牟": {
+    "fang_code": "zhongmou",
+    "province": "河南"
+  },
+  "登封": {
+    "fang_code": "dengfeng",
+    "province": "河南"
+  },
+  "新安": {
+    "fang_code": "hnxa",
+    "province": "河南"
+  },
+  "宜阳": {
+    "fang_code": "hnyy",
+    "province": "河南"
+  },
+  "新密": {
+    "fang_code": "xinmi",
+    "province": "河南"
+  },
+  "嵩县": {
+    "fang_code": "songxian",
+    "province": "河南"
+  },
+  "洛宁": {
+    "fang_code": "luoning",
+    "province": "河南"
+  },
+  "孟津": {
+    "fang_code": "mengjin",
+    "province": "河南"
+  },
+  "汝阳": {
+    "fang_code": "ruyang",
+    "province": "河南"
+  },
+  "邓州": {
+    "fang_code": "dengzhou",
+    "province": "河南"
+  },
+  "兰考": {
+    "fang_code": "lankao",
+    "province": "河南"
+  },
+  "栾川": {
+    "fang_code": "luanchuan",
+    "province": "河南"
+  },
+  "永城": {
+    "fang_code": "yongcheng",
+    "province": "河南"
+  },
+  "舞钢": {
+    "fang_code": "wg",
+    "province": "河南"
+  },
+  "夏邑": {
+    "fang_code": "xiayi",
+    "province": "河南"
+  },
+  "临颍": {
+    "fang_code": "linying",
+    "province": "河南"
+  },
+  "哈尔滨": {
+    "fang_code": "hrb",
+    "province": "黑龙江",
+    "lianjia_code": "hrb",
+    "lianjia_city_id": 230100,
+    "anjuke_code": "hrb"
+  },
+  "大庆": {
+    "fang_code": "daqing",
+    "province": "黑龙江"
+  },
+  "齐齐哈尔": {
+    "fang_code": "qiqihaer",
+    "province": "黑龙江"
+  },
+  "佳木斯": {
+    "fang_code": "jiamusi",
+    "province": "黑龙江"
+  },
+  "鸡西": {
+    "fang_code": "jixi",
+    "province": "黑龙江"
+  },
+  "双鸭山": {
+    "fang_code": "shuangyashan",
+    "province": "黑龙江"
+  },
+  "鹤岗": {
+    "fang_code": "hegang",
+    "province": "黑龙江"
+  },
+  "牡丹江": {
+    "fang_code": "mudanjiang",
+    "province": "黑龙江"
+  },
+  "绥化": {
+    "fang_code": "suihua",
+    "province": "黑龙江"
+  },
+  "七台河": {
+    "fang_code": "qitaihe",
+    "province": "黑龙江"
+  },
+  "伊春": {
+    "fang_code": "hljyichun",
+    "province": "黑龙江"
+  },
+  "黑河": {
+    "fang_code": "heihe",
+    "province": "黑龙江"
+  },
+  "大兴安岭": {
+    "fang_code": "dxal",
+    "province": "黑龙江"
+  },
+  "肇东": {
+    "fang_code": "zhaodong",
+    "province": "黑龙江"
+  },
+  "宾县": {
+    "fang_code": "binxian",
+    "province": "黑龙江"
+  },
+  "安达": {
+    "fang_code": "anda",
+    "province": "黑龙江"
+  },
+  "五常": {
+    "fang_code": "wuchang",
+    "province": "黑龙江"
+  },
+  "尚志": {
+    "fang_code": "shangzhi",
+    "province": "黑龙江"
+  },
+  "巴彦": {
+    "fang_code": "bayan",
+    "province": "黑龙江"
+  },
+  "依兰": {
+    "fang_code": "yilan",
+    "province": "黑龙江"
+  },
+  "肇州": {
+    "fang_code": "zhaozhou",
+    "province": "黑龙江"
+  },
+  "肇源": {
+    "fang_code": "zhaoyuan",
+    "province": "黑龙江"
+  },
+  "海林": {
+    "fang_code": "hailin",
+    "province": "黑龙江"
+  },
+  "武汉": {
+    "fang_code": "wuhan",
+    "province": "湖北",
+    "lianjia_code": "wh",
+    "lianjia_city_id": 420100,
+    "fc917_code": "wh",
+    "anjuke_code": "wh"
+  },
+  "宜昌": {
+    "fang_code": "yc",
+    "province": "湖北",
+    "fc917_code": "yc"
+  },
+  "襄阳": {
+    "fang_code": "xiangyang",
+    "province": "湖北",
+    "fc917_code": "xiangyang"
+  },
+  "荆州": {
+    "fang_code": "jingzhou",
+    "province": "湖北",
+    "fc917_code": "jingzhou"
+  },
+  "十堰": {
+    "fang_code": "shiyan",
+    "province": "湖北",
+    "fc917_code": "shiyan"
+  },
+  "黄冈": {
+    "fang_code": "huanggang",
+    "province": "湖北",
+    "fc917_code": "hg"
+  },
+  "荆门": {
+    "fang_code": "jingmen",
+    "province": "湖北",
+    "fc917_code": "jingmen"
+  },
+  "随州": {
+    "fang_code": "suizhou",
+    "province": "湖北",
+    "fc917_code": "suizhou"
+  },
+  "恩施": {
+    "fang_code": "enshi",
+    "province": "湖北"
+  },
+  "孝感": {
+    "fang_code": "xiaogan",
+    "province": "湖北",
+    "fc917_code": "xiaogan"
+  },
+  "黄石": {
+    "fang_code": "huangshi",
+    "province": "湖北",
+    "fc917_code": "hshi"
+  },
+  "鄂州": {
+    "fang_code": "ezhou",
+    "province": "湖北",
+    "fc917_code": "ez"
+  },
+  "咸宁": {
+    "fang_code": "xianning",
+    "province": "湖北",
+    "fc917_code": "xianning"
+  },
+  "仙桃": {
+    "fang_code": "xiantao",
+    "province": "湖北"
+  },
+  "神农架": {
+    "fang_code": "shennongjia",
+    "province": "湖北"
+  },
+  "天门": {
+    "fang_code": "tianmen",
+    "province": "湖北"
+  },
+  "潜江": {
+    "fang_code": "qj",
+    "province": "湖北"
+  },
+  "当阳": {
+    "fang_code": "dangyang",
+    "province": "湖北"
+  },
+  "宜都": {
+    "fang_code": "yidu",
+    "province": "湖北"
+  },
+  "枝江": {
+    "fang_code": "zhijiang",
+    "province": "湖北"
+  },
+  "汉南": {
+    "fang_code": "whhn",
+    "province": "湖北"
+  },
+  "京山": {
+    "fang_code": "hbjs",
+    "province": "湖北"
+  },
+  "钟祥": {
+    "fang_code": "zhongxiang",
+    "province": "湖北"
+  },
+  "老河口": {
+    "fang_code": "lhk",
+    "province": "湖北"
+  },
+  "枣阳": {
+    "fang_code": "hbzy",
+    "province": "湖北"
+  },
+  "宜城": {
+    "fang_code": "hbyc",
+    "province": "湖北"
+  },
+  "大冶": {
+    "fang_code": "daye",
+    "province": "湖北"
+  },
+  "安陆": {
+    "fang_code": "anlu",
+    "province": "湖北"
+  },
+  "洪湖": {
+    "fang_code": "honghu",
+    "province": "湖北"
+  },
+  "长沙": {
+    "fang_code": "cs",
+    "province": "湖南",
+    "lianjia_code": "cs",
+    "lianjia_city_id": 430100,
+    "fc917_code": "cs",
+    "anjuke_code": "cs"
+  },
+  "株洲": {
+    "fang_code": "zhuzhou",
+    "province": "湖南",
+    "fc917_code": "zhuzhou"
+  },
+  "衡阳": {
+    "fang_code": "hengyang",
+    "province": "湖南",
+    "fc917_code": "hy"
+  },
+  "岳阳": {
+    "fang_code": "yueyang",
+    "province": "湖南",
+    "fc917_code": "yy"
+  },
+  "湘潭": {
+    "fang_code": "xt",
+    "province": "湖南",
+    "fc917_code": "xiangtan"
+  },
+  "常德": {
+    "fang_code": "changde",
+    "province": "湖南",
+    "fc917_code": "changde"
+  },
+  "益阳": {
+    "fang_code": "yiyang",
+    "province": "湖南",
+    "fc917_code": "yiyang"
+  },
+  "永州": {
+    "fang_code": "yongzhou",
+    "province": "湖南",
+    "fc917_code": "yongzhou"
+  },
+  "娄底": {
+    "fang_code": "loudi",
+    "province": "湖南",
+    "fc917_code": "ld"
+  },
+  "邵阳": {
+    "fang_code": "shaoyang",
+    "province": "湖南",
+    "fc917_code": "shaoyang"
+  },
+  "怀化": {
+    "fang_code": "huaihua",
+    "province": "湖南",
+    "fc917_code": "hh"
+  },
+  "郴州": {
+    "fang_code": "chenzhou",
+    "province": "湖南",
+    "fc917_code": "chenzhou"
+  },
+  "湘西": {
+    "fang_code": "xiangxi",
+    "province": "湖南"
+  },
+  "张家界": {
+    "fang_code": "zhangjiajie",
+    "province": "湖南",
+    "fc917_code": "zjj"
+  },
+  "浏阳": {
+    "fang_code": "liuyang",
+    "province": "湖南"
+  },
+  "宁乡": {
+    "fang_code": "ningxiang",
+    "province": "湖南"
+  },
+  "醴陵": {
+    "fang_code": "liling",
+    "province": "湖南"
+  },
+  "攸县": {
+    "fang_code": "youxian",
+    "province": "湖南"
+  },
+  "湘乡": {
+    "fang_code": "xiangxiang",
+    "province": "湖南"
+  },
+  "望城": {
+    "fang_code": "cswc",
+    "province": "湖南"
+  },
+  "耒阳": {
+    "fang_code": "leiyang",
+    "province": "湖南"
+  },
+  "韶山": {
+    "fang_code": "ss",
+    "province": "湖南"
+  },
+  "常宁": {
+    "fang_code": "cn",
+    "province": "湖南"
+  },
+  "石家庄": {
+    "fang_code": "sjz",
+    "province": "河北",
+    "lianjia_code": "sjz",
+    "lianjia_city_id": 130100,
+    "fc917_code": "sjz",
+    "anjuke_code": "sjz"
+  },
+  "唐山": {
+    "fang_code": "ts",
+    "province": "河北",
+    "fc917_code": "ts"
+  },
+  "保定": {
+    "fang_code": "bd",
+    "province": "河北",
+    "fc917_code": "bd"
+  },
+  "沧州": {
+    "fang_code": "cangzhou",
+    "province": "河北",
+    "fc917_code": "cangzhou"
+  },
+  "廊坊": {
+    "fang_code": "lf",
+    "province": "河北",
+    "fc917_code": "lf"
+  },
+  "邢台": {
+    "fang_code": "xingtai",
+    "province": "河北",
+    "fc917_code": "xt"
+  },
+  "邯郸": {
+    "fang_code": "hd",
+    "province": "河北",
+    "fc917_code": "hd"
+  },
+  "秦皇岛": {
+    "fang_code": "qhd",
+    "province": "河北",
+    "fc917_code": "qhd"
+  },
+  "衡水": {
+    "fang_code": "hs",
+    "province": "河北",
+    "fc917_code": "hs"
+  },
+  "张家口": {
+    "fang_code": "zhangjiakou",
+    "province": "河北",
+    "fc917_code": "zjk"
+  },
+  "承德": {
+    "fang_code": "chengde",
+    "province": "河北",
+    "fc917_code": "chengde"
+  },
+  "固安": {
+    "fang_code": "guan",
+    "province": "河北",
+    "fc917_code": "ga"
+  },
+  "涿州": {
+    "fang_code": "zhuozhou",
+    "province": "河北"
+  },
+  "遵化": {
+    "fang_code": "zunhua",
+    "province": "河北"
+  },
+  "迁安": {
+    "fang_code": "qianan",
+    "province": "河北"
+  },
+  "定州": {
+    "fang_code": "dingzhou",
+    "province": "河北"
+  },
+  "辛集": {
+    "fang_code": "xinji",
+    "province": "河北"
+  },
+  "滦县": {
+    "fang_code": "luanxian",
+    "province": "河北"
+  },
+  "玉田": {
+    "fang_code": "yutian",
+    "province": "河北"
+  },
+  "晋州": {
+    "fang_code": "hbjz",
+    "province": "河北"
+  },
+  "滦南": {
+    "fang_code": "luannan",
+    "province": "河北"
+  },
+  "高碑店": {
+    "fang_code": "gaobeidian",
+    "province": "河北"
+  },
+  "赵县": {
+    "fang_code": "hbzx",
+    "province": "河北"
+  },
+  "无极": {
+    "fang_code": "hbwj",
+    "province": "河北"
+  },
+  "青龙": {
+    "fang_code": "hbql",
+    "province": "河北"
+  },
+  "乐亭": {
+    "fang_code": "hblt",
+    "province": "河北"
+  },
+  "迁西": {
+    "fang_code": "qianxi",
+    "province": "河北"
+  },
+  "文安": {
+    "fang_code": "wenan",
+    "province": "河北"
+  },
+  "新乐": {
+    "fang_code": "xinle",
+    "province": "河北"
+  },
+  "元氏": {
+    "fang_code": "hbys",
+    "province": "河北"
+  },
+  "霸州": {
+    "fang_code": "hbbz",
+    "province": "河北"
+  },
+  "昌黎": {
+    "fang_code": "changli",
+    "province": "河北"
+  },
+  "平山": {
+    "fang_code": "hbps",
+    "province": "河北"
+  },
+  "武安": {
+    "fang_code": "wuan",
+    "province": "河北"
+  },
+  "任丘": {
+    "fang_code": "renqiu",
+    "province": "河北"
+  },
+  "深州": {
+    "fang_code": "hbsz",
+    "province": "河北"
+  },
+  "冀州": {
+    "fang_code": "jz",
+    "province": "河北"
+  },
+  "三河": {
+    "fang_code": "hbsh",
+    "province": "河北"
+  },
+  "蔚县": {
+    "fang_code": "yuxian",
+    "province": "河北"
+  },
+  "永清": {
+    "fang_code": "yongqing",
+    "province": "河北"
+  },
+  "高阳": {
+    "fang_code": "gaoyang",
+    "province": "河北"
+  },
+  "定兴": {
+    "fang_code": "dingxing",
+    "province": "河北"
+  },
+  "涞水": {
+    "fang_code": "laishui",
+    "province": "河北"
+  },
+  "雄安新区": {
+    "fang_code": "xiongan",
+    "province": "河北"
+  },
+  "大厂": {
+    "fang_code": "dachang",
+    "province": "河北"
+  },
+  "南京": {
+    "fang_code": "nanjing",
+    "province": "江苏",
+    "lianjia_code": "nj",
+    "lianjia_city_id": 320100,
+    "fc917_code": "nj",
+    "code_5i5j": "nj",
+    "anjuke_code": "nj"
+  },
+  "苏州": {
+    "fang_code": "suzhou",
+    "province": "江苏",
+    "lianjia_code": "su",
+    "lianjia_city_id": 320500,
+    "fc917_code": "su",
+    "code_5i5j": "sz",
+    "anjuke_code": "su"
+  },
+  "无锡": {
+    "fang_code": "wuxi",
+    "province": "江苏",
+    "lianjia_code": "wx",
+    "lianjia_city_id": 320200,
+    "fc917_code": "wx",
+    "code_5i5j": "wx",
+    "anjuke_code": "wx"
+  },
+  "徐州": {
+    "fang_code": "xz",
+    "province": "江苏",
+    "fc917_code": "xz"
+  },
+  "常州": {
+    "fang_code": "cz",
+    "province": "江苏",
+    "lianjia_code": "cz",
+    "lianjia_city_id": 320400,
+    "fc917_code": "cz",
+    "code_5i5j": "cz",
+    "anjuke_code": "cz"
+  },
+  "淮安": {
+    "fang_code": "huaian",
+    "province": "江苏",
+    "fc917_code": "ha"
+  },
+  "扬州": {
+    "fang_code": "yz",
+    "province": "江苏",
+    "fc917_code": "yz"
+  },
+  "南通": {
+    "fang_code": "nt",
+    "province": "江苏",
+    "lianjia_code": "nt",
+    "lianjia_city_id": 320600,
+    "fc917_code": "nt",
+    "anjuke_code": "nt"
+  },
+  "盐城": {
+    "fang_code": "yancheng",
+    "province": "江苏",
+    "fc917_code": "yancheng"
+  },
+  "连云港": {
+    "fang_code": "lyg",
+    "province": "江苏",
+    "fc917_code": "lyg"
+  },
+  "宿迁": {
+    "fang_code": "sq",
+    "province": "江苏",
+    "fc917_code": "suqian"
+  },
+  "泰州": {
+    "fang_code": "taizhou",
+    "province": "江苏",
+    "fc917_code": "taizhou"
+  },
+  "镇江": {
+    "fang_code": "zhenjiang",
+    "province": "江苏",
+    "fc917_code": "zhenjiang"
+  },
+  "常熟": {
+    "fang_code": "changshu",
+    "province": "江苏"
+  },
+  "张家港": {
+    "fang_code": "zjg",
+    "province": "江苏"
+  },
+  "昆山": {
+    "fang_code": "ks",
+    "province": "江苏"
+  },
+  "邳州": {
+    "fang_code": "pizhou",
+    "province": "江苏"
+  },
+  "启东": {
+    "fang_code": "qidong",
+    "province": "江苏"
+  },
+  "东台": {
+    "fang_code": "dongtai",
+    "province": "江苏"
+  },
+  "泰兴": {
+    "fang_code": "taixing",
+    "province": "江苏"
+  },
+  "兴化": {
+    "fang_code": "xinghua",
+    "province": "江苏"
+  },
+  "海门": {
+    "fang_code": "haimen",
+    "province": "江苏"
+  },
+  "如皋": {
+    "fang_code": "rugao",
+    "province": "江苏"
+  },
+  "江都": {
+    "fang_code": "jiangdu",
+    "province": "江苏"
+  },
+  "新沂": {
+    "fang_code": "xinyi",
+    "province": "江苏"
+  },
+  "高邮": {
+    "fang_code": "gaoyou",
+    "province": "江苏"
+  },
+  "靖江": {
+    "fang_code": "jingjiang",
+    "province": "江苏"
+  },
+  "太仓": {
+    "fang_code": "tc",
+    "province": "江苏"
+  },
+  "江阴": {
+    "fang_code": "jy",
+    "province": "江苏"
+  },
+  "宜兴": {
+    "fang_code": "yixing",
+    "province": "江苏"
+  },
+  "沭阳": {
+    "fang_code": "shuyang",
+    "province": "江苏"
+  },
+  "海安": {
+    "fang_code": "haian",
+    "province": "江苏"
+  },
+  "如东": {
+    "fang_code": "rudong",
+    "province": "江苏"
+  },
+  "仪征": {
+    "fang_code": "yizheng",
+    "province": "江苏"
+  },
+  "睢宁": {
+    "fang_code": "jssn",
+    "province": "江苏"
+  },
+  "丰县": {
+    "fang_code": "jsfx",
+    "province": "江苏"
+  },
+  "沛县": {
+    "fang_code": "peixian",
+    "province": "江苏"
+  },
+  "句容": {
+    "fang_code": "jr",
+    "province": "江苏"
+  },
+  "宝应": {
+    "fang_code": "baoying",
+    "province": "江苏"
+  },
+  "高淳": {
+    "fang_code": "njgc",
+    "province": "江苏"
+  },
+  "泉山": {
+    "fang_code": "quanshan",
+    "province": "江苏"
+  },
+  "铜山": {
+    "fang_code": "tongshan",
+    "province": "江苏"
+  },
+  "阜宁": {
+    "fang_code": "funing",
+    "province": "江苏"
+  },
+  "姜堰": {
+    "fang_code": "jiangyan",
+    "province": "江苏"
+  },
+  "玉山": {
+    "fang_code": "ksys",
+    "province": "江苏"
+  },
+  "金湖": {
+    "fang_code": "jinhu",
+    "province": "江苏"
+  },
+  "东海": {
+    "fang_code": "donghai",
+    "province": "江苏"
+  },
+  "盱眙": {
+    "fang_code": "xuyi",
+    "province": "江苏"
+  },
+  "泗洪": {
+    "fang_code": "sihong",
+    "province": "江苏"
+  },
+  "泗阳": {
+    "fang_code": "siyang",
+    "province": "江苏"
+  },
+  "南昌": {
+    "fang_code": "nc",
+    "province": "江西",
+    "lianjia_code": "nc",
+    "lianjia_city_id": 360100,
+    "fc917_code": "nc",
+    "code_5i5j": "nc",
+    "anjuke_code": "nc"
+  },
+  "赣州": {
+    "fang_code": "ganzhou",
+    "province": "江西",
+    "fc917_code": "ganzhou"
+  },
+  "九江": {
+    "fang_code": "jiujiang",
+    "province": "江西",
+    "fc917_code": "jj"
+  },
+  "吉安": {
+    "fang_code": "jian",
+    "province": "江西",
+    "fc917_code": "ja"
+  },
+  "上饶": {
+    "fang_code": "shangrao",
+    "province": "江西",
+    "fc917_code": "sr"
+  },
+  "萍乡": {
+    "fang_code": "pingxiang",
+    "province": "江西",
+    "fc917_code": "px"
+  },
+  "鹰潭": {
+    "fang_code": "yingtan",
+    "province": "江西",
+    "fc917_code": "yingtan"
+  },
+  "宜春": {
+    "fang_code": "yichun",
+    "province": "江西",
+    "fc917_code": "yichun"
+  },
+  "景德镇": {
+    "fang_code": "jingdezhen",
+    "province": "江西",
+    "fc917_code": "jdz"
+  },
+  "抚州": {
+    "fang_code": "jxfuzhou",
+    "province": "江西",
+    "fc917_code": "fuzhou"
+  },
+  "新余": {
+    "fang_code": "xinyu",
+    "province": "江西",
+    "fc917_code": "xinyu"
+  },
+  "瑞金": {
+    "fang_code": "ruijin",
+    "province": "江西"
+  },
+  "进贤": {
+    "fang_code": "jinxian",
+    "province": "江西"
+  },
+  "新建": {
+    "fang_code": "xinjian",
+    "province": "江西"
+  },
+  "丰城": {
+    "fang_code": "jxfc",
+    "province": "江西"
+  },
+  "靖安": {
+    "fang_code": "jxja",
+    "province": "江西"
+  },
+  "长春": {
+    "fang_code": "changchun",
+    "province": "吉林",
+    "lianjia_code": "cc",
+    "lianjia_city_id": 220100,
+    "anjuke_code": "cc"
+  },
+  "吉林": {
+    "fang_code": "jl",
+    "province": "吉林"
+  },
+  "四平": {
+    "fang_code": "siping",
+    "province": "吉林"
+  },
+  "白山": {
+    "fang_code": "baishan",
+    "province": "吉林"
+  },
+  "白城": {
+    "fang_code": "baicheng",
+    "province": "吉林"
+  },
+  "延边": {
+    "fang_code": "yanbian",
+    "province": "吉林"
+  },
+  "通化": {
+    "fang_code": "tonghua",
+    "province": "吉林"
+  },
+  "松原": {
+    "fang_code": "songyuan",
+    "province": "吉林"
+  },
+  "辽源": {
+    "fang_code": "liaoyuan",
+    "province": "吉林"
+  },
+  "农安": {
+    "fang_code": "nongan",
+    "province": "吉林"
+  },
+  "德惠": {
+    "fang_code": "dehui",
+    "province": "吉林"
+  },
+  "榆树": {
+    "fang_code": "jlys",
+    "province": "吉林"
+  },
+  "桦甸": {
+    "fang_code": "huadian",
+    "province": "吉林"
+  },
+  "公主岭": {
+    "fang_code": "gongzhuling",
+    "province": "吉林"
+  },
+  "沈阳": {
+    "fang_code": "sy",
+    "province": "辽宁",
+    "lianjia_code": "sy",
+    "lianjia_city_id": 210100,
+    "fc917_code": "sy",
+    "anjuke_code": "sy"
+  },
+  "大连": {
+    "fang_code": "dl",
+    "province": "辽宁",
+    "lianjia_code": "dl",
+    "lianjia_city_id": 210200,
+    "fc917_code": "dl",
+    "anjuke_code": "dl"
+  },
+  "抚顺": {
+    "fang_code": "fushun",
+    "province": "辽宁",
+    "fc917_code": "fushun"
+  },
+  "锦州": {
+    "fang_code": "jinzhou",
+    "province": "辽宁",
+    "fc917_code": "jinzhou"
+  },
+  "鞍山": {
+    "fang_code": "anshan",
+    "province": "辽宁",
+    "fc917_code": "as"
+  },
+  "葫芦岛": {
+    "fang_code": "huludao",
+    "province": "辽宁",
+    "fc917_code": "hld"
+  },
+  "阜新": {
+    "fang_code": "fuxin",
+    "province": "辽宁",
+    "fc917_code": "fx"
+  },
+  "营口": {
+    "fang_code": "yk",
+    "province": "辽宁",
+    "fc917_code": "yk"
+  },
+  "本溪": {
+    "fang_code": "benxi",
+    "province": "辽宁",
+    "fc917_code": "benxi"
+  },
+  "朝阳": {
+    "fang_code": "chaoyang",
+    "province": "辽宁",
+    "fc917_code": "cy"
+  },
+  "铁岭": {
+    "fang_code": "tieling",
+    "province": "辽宁",
+    "fc917_code": "tl"
+  },
+  "辽阳": {
+    "fang_code": "liaoyang",
+    "province": "辽宁",
+    "fc917_code": "liaoyang"
+  },
+  "盘锦": {
+    "fang_code": "panjin",
+    "province": "辽宁",
+    "fc917_code": "pj"
+  },
+  "丹东": {
+    "fang_code": "dandong",
+    "province": "辽宁",
+    "fc917_code": "dandong"
+  },
+  "普兰店": {
+    "fang_code": "pulandian",
+    "province": "辽宁"
+  },
+  "瓦房店": {
+    "fang_code": "wafangdian",
+    "province": "辽宁"
+  },
+  "东港": {
+    "fang_code": "donggang",
+    "province": "辽宁"
+  },
+  "凤城": {
+    "fang_code": "fengcheng",
+    "province": "辽宁"
+  },
+  "庄河": {
+    "fang_code": "lnzh",
+    "province": "辽宁"
+  },
+  "新民": {
+    "fang_code": "xinmin",
+    "province": "辽宁"
+  },
+  "辽中": {
+    "fang_code": "liaozhong",
+    "province": "辽宁"
+  },
+  "法库": {
+    "fang_code": "faku",
+    "province": "辽宁"
+  },
+  "康平": {
+    "fang_code": "kangping",
+    "province": "辽宁"
+  },
+  "台安": {
+    "fang_code": "lnta",
+    "province": "辽宁"
+  },
+  "海城": {
+    "fang_code": "haicheng",
+    "province": "辽宁"
+  },
+  "银川": {
+    "fang_code": "yinchuan",
+    "province": "宁夏",
+    "lianjia_code": "yc",
+    "lianjia_city_id": 640100,
+    "fc917_code": "yinchuan",
+    "anjuke_code": "yinchuan"
+  },
+  "石嘴山": {
+    "fang_code": "shizuishan",
+    "province": "宁夏",
+    "fc917_code": "szs"
+  },
+  "固原": {
+    "fang_code": "guyuan",
+    "province": "宁夏"
+  },
+  "吴忠": {
+    "fang_code": "wuzhong",
+    "province": "宁夏",
+    "fc917_code": "wuzhong"
+  },
+  "中卫": {
+    "fang_code": "zhongwei",
+    "province": "宁夏"
+  },
+  "呼和浩特": {
+    "fang_code": "nm",
+    "province": "内蒙古",
+    "lianjia_code": "hhht",
+    "lianjia_city_id": 150100,
+    "anjuke_code": "hhht"
+  },
+  "包头": {
+    "fang_code": "bt",
+    "province": "内蒙古"
+  },
+  "赤峰": {
+    "fang_code": "chifeng",
+    "province": "内蒙古"
+  },
+  "鄂尔多斯": {
+    "fang_code": "erds",
+    "province": "内蒙古"
+  },
+  "通辽": {
+    "fang_code": "tl",
+    "province": "内蒙古"
+  },
+  "乌兰察布": {
+    "fang_code": "wlcb",
+    "province": "内蒙古"
+  },
+  "巴彦淖尔": {
+    "fang_code": "byne",
+    "province": "内蒙古"
+  },
+  "阿拉善盟": {
+    "fang_code": "alsm",
+    "province": "内蒙古"
+  },
+  "海拉尔": {
+    "fang_code": "hailaer",
+    "province": "内蒙古"
+  },
+  "呼伦贝尔": {
+    "fang_code": "hlbe",
+    "province": "内蒙古"
+  },
+  "乌海": {
+    "fang_code": "wuhai",
+    "province": "内蒙古"
+  },
+  "锡林郭勒盟": {
+    "fang_code": "xlglm",
+    "province": "内蒙古"
+  },
+  "兴安盟": {
+    "fang_code": "xam",
+    "province": "内蒙古"
+  },
+  "锡林浩特": {
+    "fang_code": "xilinhaote",
+    "province": "内蒙古"
+  },
+  "西宁": {
+    "fang_code": "xn",
+    "province": "青海"
+  },
+  "果洛": {
+    "fang_code": "guoluo",
+    "province": "青海"
+  },
+  "黄南": {
+    "fang_code": "huangnan",
+    "province": "青海"
+  },
+  "海西": {
+    "fang_code": "haixi",
+    "province": "青海"
+  },
+  "海东": {
+    "fang_code": "haidong",
+    "province": "青海"
+  },
+  "海北": {
+    "fang_code": "haibei",
+    "province": "青海"
+  },
+  "玉树": {
+    "fang_code": "yushu",
+    "province": "青海"
+  },
+  "济南": {
+    "fang_code": "jn",
+    "province": "山东",
+    "lianjia_code": "jn",
+    "lianjia_city_id": 370100,
+    "fc917_code": "jn",
+    "anjuke_code": "jn"
+  },
+  "青岛": {
+    "fang_code": "qd",
+    "province": "山东",
+    "lianjia_code": "qd",
+    "lianjia_city_id": 370200,
+    "fc917_code": "qd",
+    "anjuke_code": "qd"
+  },
+  "淄博": {
+    "fang_code": "zb",
+    "province": "山东",
+    "fc917_code": "zb"
+  },
+  "潍坊": {
+    "fang_code": "wf",
+    "province": "山东",
+    "fc917_code": "wf"
+  },
+  "烟台": {
+    "fang_code": "yt",
+    "province": "山东",
+    "lianjia_code": "yt",
+    "lianjia_city_id": 370600,
+    "fc917_code": "yt",
+    "anjuke_code": "yt"
+  },
+  "威海": {
+    "fang_code": "weihai",
+    "province": "山东",
+    "fc917_code": "weihai"
+  },
+  "临沂": {
+    "fang_code": "linyi",
+    "province": "山东",
+    "fc917_code": "linyi"
+  },
+  "济宁": {
+    "fang_code": "jining",
+    "province": "山东",
+    "fc917_code": "jining"
+  },
+  "滨州": {
+    "fang_code": "binzhou",
+    "province": "山东",
+    "fc917_code": "bz"
+  },
+  "德州": {
+    "fang_code": "dz",
+    "province": "山东",
+    "fc917_code": "dz"
+  },
+  "东营": {
+    "fang_code": "dy",
+    "province": "山东",
+    "fc917_code": "dy"
+  },
+  "枣庄": {
+    "fang_code": "zaozhuang",
+    "province": "山东",
+    "fc917_code": "zaozhuang"
+  },
+  "聊城": {
+    "fang_code": "lc",
+    "province": "山东",
+    "fc917_code": "lc"
+  },
+  "泰安": {
+    "fang_code": "taian",
+    "province": "山东",
+    "fc917_code": "ta"
+  },
+  "日照": {
+    "fang_code": "rz",
+    "province": "山东",
+    "fc917_code": "rizhao"
+  },
+  "菏泽": {
+    "fang_code": "heze",
+    "province": "山东",
+    "fc917_code": "heze"
+  },
+  "章丘": {
+    "fang_code": "zhangqiu",
+    "province": "山东"
+  },
+  "诸城": {
+    "fang_code": "zhucheng",
+    "province": "山东"
+  },
+  "招远": {
+    "fang_code": "zy",
+    "province": "山东"
+  },
+  "高密": {
+    "fang_code": "gaomi",
+    "province": "山东"
+  },
+  "邹城": {
+    "fang_code": "zoucheng",
+    "province": "山东"
+  },
+  "滕州": {
+    "fang_code": "tengzhou",
+    "province": "山东"
+  },
+  "新泰": {
+    "fang_code": "xintai",
+    "province": "山东"
+  },
+  "肥城": {
+    "fang_code": "feicheng",
+    "province": "山东"
+  },
+  "莱州": {
+    "fang_code": "laizhou",
+    "province": "山东"
+  },
+  "邹平": {
+    "fang_code": "zouping",
+    "province": "山东"
+  },
+  "龙口": {
+    "fang_code": "longkou",
+    "province": "山东"
+  },
+  "广饶": {
+    "fang_code": "guangrao",
+    "province": "山东"
+  },
+  "青州": {
+    "fang_code": "qingzhou",
+    "province": "山东"
+  },
+  "济阳": {
+    "fang_code": "sdjy",
+    "province": "山东"
+  },
+  "商河": {
+    "fang_code": "sdsh",
+    "province": "山东"
+  },
+  "莱阳": {
+    "fang_code": "laiyang",
+    "province": "山东"
+  },
+  "平阴": {
+    "fang_code": "sdpy",
+    "province": "山东"
+  },
+  "临清": {
+    "fang_code": "linqing",
+    "province": "山东"
+  },
+  "栖霞": {
+    "fang_code": "qixia",
+    "province": "山东"
+  },
+  "海阳": {
+    "fang_code": "haiyang",
+    "province": "山东"
+  },
+  "长清": {
+    "fang_code": "jncq",
+    "province": "山东"
+  },
+  "齐河": {
+    "fang_code": "qihe",
+    "province": "山东"
+  },
+  "庆云": {
+    "fang_code": "qingyun",
+    "province": "山东"
+  },
+  "蓬莱": {
+    "fang_code": "penglai",
+    "province": "山东"
+  },
+  "平度": {
+    "fang_code": "pingdu",
+    "province": "山东"
+  },
+  "太原": {
+    "fang_code": "taiyuan",
+    "province": "山西",
+    "lianjia_code": "ty",
+    "lianjia_city_id": 140100,
+    "fc917_code": "ty",
+    "code_5i5j": "ty",
+    "anjuke_code": "ty"
+  },
+  "长治": {
+    "fang_code": "changzhi",
+    "province": "山西",
+    "fc917_code": "changzhi"
+  },
+  "运城": {
+    "fang_code": "yuncheng",
+    "province": "山西",
+    "fc917_code": "yuncheng"
+  },
+  "临汾": {
+    "fang_code": "linfen",
+    "province": "山西",
+    "fc917_code": "linfen"
+  },
+  "晋中": {
+    "fang_code": "jinzhong",
+    "province": "山西",
+    "fc917_code": "jz"
+  },
+  "大同": {
+    "fang_code": "datong",
+    "province": "山西",
+    "fc917_code": "dt"
+  },
+  "忻州": {
+    "fang_code": "xinzhou",
+    "province": "山西",
+    "fc917_code": "xinzhou"
+  },
+  "吕梁": {
+    "fang_code": "lvliang",
+    "province": "山西",
+    "fc917_code": "lvliang"
+  },
+  "朔州": {
+    "fang_code": "shuozhou",
+    "province": "山西",
+    "fc917_code": "shuozhou"
+  },
+  "阳泉": {
+    "fang_code": "yangquan",
+    "province": "山西",
+    "fc917_code": "yq"
+  },
+  "晋城": {
+    "fang_code": "jc",
+    "province": "山西",
+    "fc917_code": "jincheng"
+  },
+  "临猗": {
+    "fang_code": "sxly",
+    "province": "山西"
+  },
+  "清徐": {
+    "fang_code": "qingxu",
+    "province": "山西"
+  },
+  "阳曲": {
+    "fang_code": "yangqu",
+    "province": "山西"
+  },
+  "怀仁": {
+    "fang_code": "huairen",
+    "province": "山西"
+  },
+  "西安": {
+    "fang_code": "xian",
+    "province": "陕西",
+    "lianjia_code": "xa",
+    "lianjia_city_id": 610100,
+    "fc917_code": "xa",
+    "anjuke_code": "xa"
+  },
+  "宝鸡": {
+    "fang_code": "baoji",
+    "province": "陕西",
+    "fc917_code": "baoji"
+  },
+  "咸阳": {
+    "fang_code": "xianyang",
+    "province": "陕西",
+    "fc917_code": "xianyang"
+  },
+  "渭南": {
+    "fang_code": "weinan",
+    "province": "陕西",
+    "fc917_code": "wn"
+  },
+  "汉中": {
+    "fang_code": "hanzhong",
+    "province": "陕西",
+    "fc917_code": "hanzhong"
+  },
+  "安康": {
+    "fang_code": "ankang",
+    "province": "陕西",
+    "fc917_code": "ankang"
+  },
+  "榆林": {
+    "fang_code": "sxyulin",
+    "province": "陕西",
+    "fc917_code": "yl"
+  },
+  "延安": {
+    "fang_code": "yanan",
+    "province": "陕西",
+    "fc917_code": "yanan"
+  },
+  "铜川": {
+    "fang_code": "tongchuan",
+    "province": "陕西",
+    "fc917_code": "tc"
+  },
+  "商洛": {
+    "fang_code": "shangluo",
+    "province": "陕西",
+    "fc917_code": "sl"
+  },
+  "蓝田": {
+    "fang_code": "lantian",
+    "province": "陕西"
+  },
+  "户县": {
+    "fang_code": "huxian",
+    "province": "陕西"
+  },
+  "周至": {
+    "fang_code": "zhouzhi",
+    "province": "陕西"
+  },
+  "高陵": {
+    "fang_code": "gaoling",
+    "province": "陕西"
+  },
+  "成都": {
+    "fang_code": "cd",
+    "province": "四川",
+    "lianjia_code": "cd",
+    "lianjia_city_id": 510100,
+    "fc917_code": "cd",
+    "anjuke_code": "cd"
+  },
+  "绵阳": {
+    "fang_code": "mianyang",
+    "province": "四川",
+    "fc917_code": "mianyang"
+  },
+  "泸州": {
+    "fang_code": "luzhou",
+    "province": "四川",
+    "fc917_code": "luzhou"
+  },
+  "南充": {
+    "fang_code": "nanchong",
+    "province": "四川",
+    "fc917_code": "nanchong"
+  },
+  "德阳": {
+    "fang_code": "deyang",
+    "province": "四川",
+    "fc917_code": "deyang"
+  },
+  "乐山": {
+    "fang_code": "leshan",
+    "province": "四川",
+    "fc917_code": "ls"
+  },
+  "达州": {
+    "fang_code": "dazhou",
+    "province": "四川",
+    "fc917_code": "dazhou"
+  },
+  "广安": {
+    "fang_code": "guangan",
+    "province": "四川",
+    "fc917_code": "guanang"
+  },
+  "攀枝花": {
+    "fang_code": "panzhihua",
+    "province": "四川",
+    "fc917_code": "panzhihua"
+  },
+  "遂宁": {
+    "fang_code": "suining",
+    "province": "四川",
+    "fc917_code": "suining"
+  },
+  "自贡": {
+    "fang_code": "zigong",
+    "province": "四川",
+    "fc917_code": "zg"
+  },
+  "内江": {
+    "fang_code": "neijiang",
+    "province": "四川",
+    "fc917_code": "neijiang"
+  },
+  "广元": {
+    "fang_code": "guangyuan",
+    "province": "四川",
+    "fc917_code": "guangyuan"
+  },
+  "巴中": {
+    "fang_code": "bazhong",
+    "province": "四川",
+    "fc917_code": "bazhong"
+  },
+  "宜宾": {
+    "fang_code": "yibin",
+    "province": "四川",
+    "fc917_code": "yb"
+  },
+  "眉山": {
+    "fang_code": "meishan",
+    "province": "四川",
+    "fc917_code": "ms"
+  },
+  "资阳": {
+    "fang_code": "ziyang",
+    "province": "四川",
+    "fc917_code": "zy"
+  },
+  "雅安": {
+    "fang_code": "yaan",
+    "province": "四川",
+    "fc917_code": "ya"
+  },
+  "凉山": {
+    "fang_code": "liangshan",
+    "province": "四川"
+  },
+  "阿坝州": {
+    "fang_code": "abazhou",
+    "province": "四川"
+  },
+  "甘孜": {
+    "fang_code": "ganzi",
+    "province": "四川"
+  },
+  "彭州": {
+    "fang_code": "pengzhou",
+    "province": "四川"
+  },
+  "金堂": {
+    "fang_code": "scjt",
+    "province": "四川"
+  },
+  "邛崃": {
+    "fang_code": "qionglai",
+    "province": "四川"
+  },
+  "简阳": {
+    "fang_code": "jianyang",
+    "province": "四川"
+  },
+  "崇州": {
+    "fang_code": "chongzhou",
+    "province": "四川"
+  },
+  "大邑": {
+    "fang_code": "dayi",
+    "province": "四川"
+  },
+  "都江堰": {
+    "fang_code": "dujiangyan",
+    "province": "四川"
+  },
+  "新津": {
+    "fang_code": "xinjin",
+    "province": "四川"
+  },
+  "峨眉山": {
+    "fang_code": "emeishan",
+    "province": "四川"
+  },
+  "蓟州": {
+    "fang_code": "jizhou",
+    "province": "天津"
+  },
+  "乌鲁木齐": {
+    "fang_code": "xj",
+    "province": "新疆",
+    "lianjia_code": "wlmq",
+    "lianjia_city_id": 650100,
+    "anjuke_code": "wlmq"
+  },
+  "克拉玛依": {
+    "fang_code": "kelamayi",
+    "province": "新疆"
+  },
+  "喀什": {
+    "fang_code": "kashi",
+    "province": "新疆"
+  },
+  "巴州": {
+    "fang_code": "bazhou",
+    "province": "新疆"
+  },
+  "伊犁": {
+    "fang_code": "yili",
+    "province": "新疆"
+  },
+  "阿克苏": {
+    "fang_code": "akesu",
+    "province": "新疆"
+  },
+  "博尔塔拉": {
+    "fang_code": "betl",
+    "province": "新疆"
+  },
+  "哈密": {
+    "fang_code": "hami",
+    "province": "新疆"
+  },
+  "和田": {
+    "fang_code": "hetian",
+    "province": "新疆"
+  },
+  "克孜勒苏": {
+    "fang_code": "kzls",
+    "province": "新疆"
+  },
+  "石河子": {
+    "fang_code": "shihezi",
+    "province": "新疆"
+  },
+  "吐鲁番": {
+    "fang_code": "tulufan",
+    "province": "新疆"
+  },
+  "五家渠": {
+    "fang_code": "wujiaqu",
+    "province": "新疆"
+  },
+  "奎屯": {
+    "fang_code": "kuitun",
+    "province": "新疆"
+  },
+  "库尔勒": {
+    "fang_code": "kuerle",
+    "province": "新疆"
+  },
+  "昌都": {
+    "fang_code": "changdu",
+    "province": "西藏"
+  },
+  "拉萨": {
+    "fang_code": "lasa",
+    "province": "西藏"
+  },
+  "林芝": {
+    "fang_code": "linzhi",
+    "province": "西藏"
+  },
+  "那曲": {
+    "fang_code": "naqu",
+    "province": "西藏"
+  },
+  "日喀则": {
+    "fang_code": "rikaze",
+    "province": "西藏"
+  },
+  "昆明": {
+    "fang_code": "km",
+    "province": "云南",
+    "lianjia_code": "km",
+    "lianjia_city_id": 530100,
+    "fc917_code": "km",
+    "anjuke_code": "km"
+  },
+  "红河": {
+    "fang_code": "honghe",
+    "province": "云南"
+  },
+  "文山": {
+    "fang_code": "wenshan",
+    "province": "云南"
+  },
+  "曲靖": {
+    "fang_code": "qujing",
+    "province": "云南",
+    "fc917_code": "qj"
+  },
+  "玉溪": {
+    "fang_code": "yuxi",
+    "province": "云南",
+    "fc917_code": "yx"
+  },
+  "丽江": {
+    "fang_code": "lijiang",
+    "province": "云南",
+    "fc917_code": "lj"
+  },
+  "大理": {
+    "fang_code": "dali",
+    "province": "云南"
+  },
+  "楚雄": {
+    "fang_code": "chuxiong",
+    "province": "云南"
+  },
+  "保山": {
+    "fang_code": "baoshan",
+    "province": "云南",
+    "fc917_code": "bs"
+  },
+  "昭通": {
+    "fang_code": "zhaotong",
+    "province": "云南",
+    "fc917_code": "zt"
+  },
+  "德宏": {
+    "fang_code": "dehong",
+    "province": "云南"
+  },
+  "临沧": {
+    "fang_code": "lincang",
+    "province": "云南",
+    "fc917_code": "lincang"
+  },
+  "西双版纳": {
+    "fang_code": "xishuangbanna",
+    "province": "云南"
+  },
+  "普洱": {
+    "fang_code": "puer",
+    "province": "云南",
+    "fc917_code": "puer"
+  },
+  "迪庆": {
+    "fang_code": "diqing",
+    "province": "云南"
+  },
+  "怒江": {
+    "fang_code": "nujiang",
+    "province": "云南"
+  },
+  "安宁": {
+    "fang_code": "anning",
+    "province": "云南"
+  },
+  "宜良": {
+    "fang_code": "ynyl",
+    "province": "云南"
+  },
+  "弥勒": {
+    "fang_code": "mile",
+    "province": "云南"
+  },
+  "杭州": {
+    "fang_code": "hz",
+    "province": "浙江",
+    "lianjia_code": "hz",
+    "lianjia_city_id": 330100,
+    "fc917_code": "hz",
+    "code_5i5j": "hz",
+    "anjuke_code": "hz"
+  },
+  "宁波": {
+    "fang_code": "nb",
+    "province": "浙江",
+    "lianjia_code": "nb",
+    "lianjia_city_id": 330200,
+    "fc917_code": "nb",
+    "anjuke_code": "nb"
+  },
+  "嘉兴": {
+    "fang_code": "jx",
+    "province": "浙江",
+    "lianjia_code": "jx",
+    "lianjia_city_id": 330400,
+    "fc917_code": "jiaxing",
+    "anjuke_code": "jx"
+  },
+  "温州": {
+    "fang_code": "wz",
+    "province": "浙江",
+    "lianjia_code": "wz",
+    "lianjia_city_id": 330300,
+    "fc917_code": "wz",
+    "anjuke_code": "wz"
+  },
+  "金华": {
+    "fang_code": "jh",
+    "province": "浙江",
+    "fc917_code": "jh"
+  },
+  "台州": {
+    "fang_code": "tz",
+    "province": "浙江",
+    "fc917_code": "tz"
+  },
+  "绍兴": {
+    "fang_code": "sx",
+    "province": "浙江",
+    "lianjia_code": "sx",
+    "lianjia_city_id": 330600,
+    "fc917_code": "shaoxing",
+    "anjuke_code": "sx"
+  },
+  "湖州": {
+    "fang_code": "huzhou",
+    "province": "浙江",
+    "fc917_code": "huzhou"
+  },
+  "衢州": {
+    "fang_code": "quzhou",
+    "province": "浙江",
+    "fc917_code": "quzhou"
+  },
+  "丽水": {
+    "fang_code": "ls",
+    "province": "浙江",
+    "fc917_code": "lishui"
+  },
+  "舟山": {
+    "fang_code": "zhoushan",
+    "province": "浙江",
+    "fc917_code": "zhoushan"
+  },
+  "长兴": {
+    "fang_code": "changxing",
+    "province": "浙江"
+  },
+  "德清": {
+    "fang_code": "deqing",
+    "province": "浙江"
+  },
+  "慈溪": {
+    "fang_code": "cixi",
+    "province": "浙江"
+  },
+  "海宁": {
+    "fang_code": "haining",
+    "province": "浙江"
+  },
+  "温岭": {
+    "fang_code": "wenling",
+    "province": "浙江"
+  },
+  "诸暨": {
+    "fang_code": "zhuji",
+    "province": "浙江"
+  },
+  "临海": {
+    "fang_code": "linhai",
+    "province": "浙江"
+  },
+  "余姚": {
+    "fang_code": "yuyao",
+    "province": "浙江"
+  },
+  "桐乡": {
+    "fang_code": "tongxiang",
+    "province": "浙江"
+  },
+  "上虞": {
+    "fang_code": "shangyu",
+    "province": "浙江"
+  },
+  "平湖": {
+    "fang_code": "pinghu",
+    "province": "浙江"
+  },
+  "宁海": {
+    "fang_code": "ninghai",
+    "province": "浙江"
+  },
+  "奉化": {
+    "fang_code": "fenghua",
+    "province": "浙江"
+  },
+  "建德": {
+    "fang_code": "jiande",
+    "province": "浙江"
+  },
+  "桐庐": {
+    "fang_code": "zjtl",
+    "province": "浙江"
+  },
+  "象山": {
+    "fang_code": "zjxs",
+    "province": "浙江"
+  },
+  "玉环": {
+    "fang_code": "yuhuan",
+    "province": "浙江"
+  },
+  "淳安": {
+    "fang_code": "chunan",
+    "province": "浙江"
+  },
+  "镇海": {
+    "fang_code": "zhenhai",
+    "province": "浙江"
+  },
+  "海盐": {
+    "fang_code": "haiyan",
+    "province": "浙江"
+  },
+  "安吉": {
+    "fang_code": "aj",
+    "province": "浙江"
+  }
+}

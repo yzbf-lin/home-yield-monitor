@@ -1,0 +1,553 @@
+[
+  {
+    "district": "高新区",
+    "display_name": "群升江山城",
+    "search_keyword": "群升江山城",
+    "fang_newcode": "2212002310",
+    "match_keywords": [
+      "群升江山城"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道热门大盘"
+  },
+  {
+    "district": "高新区",
+    "display_name": "阳光城翡丽湾",
+    "search_keyword": "阳光城翡丽湾",
+    "fang_newcode": "2211926234",
+    "match_keywords": [
+      "阳光城翡丽湾",
+      "翡丽湾"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道高流动性次新盘"
+  },
+  {
+    "district": "高新区",
+    "display_name": "三盛托斯卡纳",
+    "search_keyword": "三盛托斯卡纳",
+    "fang_newcode": "2212055490",
+    "match_keywords": [
+      "三盛托斯卡纳",
+      "托斯卡纳"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道知名大型社区"
+  },
+  {
+    "district": "高新区",
+    "display_name": "龙旺康桥丹堤",
+    "search_keyword": "龙旺康桥丹堤",
+    "fang_newcode": "2211928454",
+    "match_keywords": [
+      "龙旺康桥丹堤",
+      "康桥丹堤"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道刚改社区"
+  },
+  {
+    "district": "高新区",
+    "display_name": "正荣财富中心",
+    "search_keyword": "正荣财富中心",
+    "fang_newcode": "2212102270",
+    "match_keywords": [
+      "正荣财富中心"
+    ],
+    "property_segment": "all",
+    "notes": "高新区浦上大桥桥头商住综合体（含住宅与SOHO）"
+  },
+  {
+    "district": "高新区",
+    "display_name": "融侨宜家",
+    "search_keyword": "融侨宜家",
+    "fang_newcode": "2212031412",
+    "match_keywords": [
+      "融侨宜家"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区南屿核心刚需大盘"
+  },
+  {
+    "district": "高新区",
+    "display_name": "泰禾红悦",
+    "search_keyword": "泰禾红悦",
+    "fang_newcode": "2212096212",
+    "match_keywords": [
+      "泰禾红悦"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道热门社区"
+  },
+  {
+    "district": "高新区",
+    "display_name": "旗山领秀",
+    "search_keyword": "旗山领秀",
+    "fang_newcode": "2212129846",
+    "match_keywords": [
+      "旗山领秀"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区南屿次新刚需盘"
+  },
+  {
+    "district": "高新区",
+    "display_name": "乌龙江大区",
+    "search_keyword": "乌龙江大区",
+    "fang_newcode": "2211894286",
+    "match_keywords": [
+      "乌龙江大区"
+    ],
+    "property_segment": "residential",
+    "notes": "高新区乌龙江大道老牌大社区"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "融侨江南水都",
+    "search_keyword": "江南水都",
+    "fang_newcode": "2211093643",
+    "match_keywords": [
+      "江南水都"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山南江滨标杆超大型品质社区"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "闽江世纪城",
+    "search_keyword": "闽江世纪城",
+    "fang_newcode": "2211930388",
+    "match_keywords": [
+      "闽江世纪城"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山东部新城/会展板块热门大盘"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "泰禾红峪",
+    "search_keyword": "泰禾红峪",
+    "fang_newcode": "2211430622",
+    "match_keywords": [
+      "泰禾红峪"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山洪湾路高活跃度大盘"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "泰禾红树林",
+    "search_keyword": "泰禾红树林",
+    "fang_newcode": "2211909132",
+    "match_keywords": [
+      "泰禾红树林"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山核心地铁次新大盘"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "中庚城",
+    "search_keyword": "中庚城",
+    "fang_newcode": "2211281102",
+    "match_keywords": [
+      "中庚城"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山建新路改善标杆社区"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "新榕金城湾",
+    "search_keyword": "新榕金城湾",
+    "fang_newcode": "2212041360",
+    "match_keywords": [
+      "新榕金城湾",
+      "金城湾"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山大道热门住宅社区"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "阳光城新界",
+    "search_keyword": "阳光城新界",
+    "fang_newcode": "2211894144",
+    "match_keywords": [
+      "阳光城新界"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山浦上大道/奥体板块活跃社区"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "融信大卫城",
+    "search_keyword": "融信大卫城",
+    "fang_newcode": "2211935418",
+    "match_keywords": [
+      "融信大卫城",
+      "大卫城"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山洪湾路成熟品质大盘"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "金辉天鹅湾",
+    "search_keyword": "金辉天鹅湾",
+    "fang_newcode": "2211935424",
+    "match_keywords": [
+      "金辉天鹅湾",
+      "天鹅湾"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山建新路经典热盘"
+  },
+  {
+    "district": "仓山区",
+    "display_name": "华润橡树湾",
+    "search_keyword": "华润橡树湾",
+    "fang_newcode": "2212274620",
+    "match_keywords": [
+      "华润橡树湾",
+      "橡树湾"
+    ],
+    "property_segment": "residential",
+    "notes": "仓山金山洪湾路品质大盘"
+  },
+  {
+    "district": "台江区",
+    "display_name": "群升国际",
+    "search_keyword": "群升国际",
+    "fang_newcode": "2211994774",
+    "match_keywords": [
+      "群升国际"
+    ],
+    "property_segment": "residential",
+    "notes": "台江八一七南路核心标杆大社区"
+  },
+  {
+    "district": "台江区",
+    "display_name": "融信双杭城",
+    "search_keyword": "融信双杭城",
+    "fang_newcode": "2211152850",
+    "match_keywords": [
+      "融信双杭城",
+      "双杭城"
+    ],
+    "property_segment": "residential",
+    "notes": "台江白马南路/上下杭热门次新盘"
+  },
+  {
+    "district": "台江区",
+    "display_name": "万科上海新苑",
+    "search_keyword": "万科上海新苑",
+    "fang_newcode": "2212080856",
+    "match_keywords": [
+      "万科上海新苑",
+      "上海新苑"
+    ],
+    "property_segment": "residential",
+    "notes": "台江工业路万宝商圈高租住需求社区"
+  },
+  {
+    "district": "台江区",
+    "display_name": "福机新苑",
+    "search_keyword": "福机新苑",
+    "fang_newcode": "2212221514",
+    "match_keywords": [
+      "福机新苑"
+    ],
+    "property_segment": "residential",
+    "notes": "台江西二环南路万宝商圈活跃社区"
+  },
+  {
+    "district": "台江区",
+    "display_name": "群升白马郡",
+    "search_keyword": "群升白马郡",
+    "fang_newcode": "2211836260",
+    "match_keywords": [
+      "群升白马郡",
+      "白马郡"
+    ],
+    "property_segment": "residential",
+    "notes": "台江白马南路优质次新社区"
+  },
+  {
+    "district": "台江区",
+    "display_name": "世茂天城",
+    "search_keyword": "世茂天城",
+    "fang_newcode": "2211932850",
+    "match_keywords": [
+      "世茂天城"
+    ],
+    "property_segment": "residential",
+    "notes": "台江茶亭地铁口核心住宅"
+  },
+  {
+    "district": "台江区",
+    "display_name": "美伦浩洋丽都",
+    "search_keyword": "浩洋丽都",
+    "fang_newcode": "2211086181",
+    "match_keywords": [
+      "浩洋丽都"
+    ],
+    "property_segment": "residential",
+    "notes": "台江中亭街板块成熟大盘"
+  },
+  {
+    "district": "台江区",
+    "display_name": "世茂外滩花园",
+    "search_keyword": "世茂外滩花园",
+    "fang_newcode": "2211086165",
+    "match_keywords": [
+      "世茂外滩花园"
+    ],
+    "property_segment": "residential",
+    "notes": "台江江滨中路一线江景住宅"
+  },
+  {
+    "district": "台江区",
+    "display_name": "心家泊",
+    "search_keyword": "心家泊",
+    "fang_newcode": "2211086169",
+    "match_keywords": [
+      "心家泊"
+    ],
+    "property_segment": "residential",
+    "notes": "台江白马南路紧凑刚需热盘"
+  },
+  {
+    "district": "台江区",
+    "display_name": "融侨国际公馆",
+    "search_keyword": "融侨国际公馆",
+    "fang_newcode": "2211738868",
+    "match_keywords": [
+      "融侨国际公馆"
+    ],
+    "property_segment": "residential",
+    "notes": "台江六一中路核心品质住宅"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "融侨锦江",
+    "search_keyword": "融侨锦江",
+    "fang_newcode": "2212060610",
+    "match_keywords": [
+      "融侨锦江"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼西江滨标志性超大型品质社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "大儒世家",
+    "search_keyword": "大儒世家",
+    "fang_newcode": "2211086195",
+    "match_keywords": [
+      "大儒世家"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼西江滨成熟人文大社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "保利天悦",
+    "search_keyword": "保利天悦",
+    "fang_newcode": "2212181626",
+    "match_keywords": [
+      "保利天悦"
+    ],
+    "property_segment": "all",
+    "notes": "鼓楼铜盘路次新综合社区（含小户型与住宅）"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "七星井新村",
+    "search_keyword": "七星井新村",
+    "fang_newcode": "2211921654",
+    "match_keywords": [
+      "七星井新村",
+      "七星井"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼五四路核心商圈高租住社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "凤湖新城",
+    "search_keyword": "凤湖新城",
+    "fang_newcode": "2211918904",
+    "match_keywords": [
+      "凤湖新城"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼西江滨高性价比刚需大盘"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "恒力博纳广场",
+    "search_keyword": "恒力博纳",
+    "fang_newcode": "2211151078",
+    "match_keywords": [
+      "恒力博纳"
+    ],
+    "property_segment": "all",
+    "notes": "鼓楼省体中心商圈核心商住/住宅"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "福尚名居",
+    "search_keyword": "福尚名居",
+    "fang_newcode": "2211896028",
+    "match_keywords": [
+      "福尚名居"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼黎明商圈活跃刚需社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "西洪新村",
+    "search_keyword": "西洪新村",
+    "fang_newcode": "2211909352",
+    "match_keywords": [
+      "西洪新村"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼西二环成熟核心老牌社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "正祥水榭芳庭",
+    "search_keyword": "水榭芳庭",
+    "fang_newcode": "2211913240",
+    "match_keywords": [
+      "水榭芳庭"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼湖前/五凤板块品质社区"
+  },
+  {
+    "district": "鼓楼区",
+    "display_name": "融信澜郡",
+    "search_keyword": "融信澜郡",
+    "fang_newcode": "2212043496",
+    "match_keywords": [
+      "融信澜郡"
+    ],
+    "property_segment": "residential",
+    "notes": "鼓楼黎明/万象城板块高端改善标杆盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "保利香槟国际",
+    "search_keyword": "保利香槟国际",
+    "fang_newcode": "2211921860",
+    "match_keywords": [
+      "保利香槟国际",
+      "香槟国际"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安东二环泰禾板块第一热盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "三盛国际公园",
+    "search_keyword": "三盛国际公园",
+    "fang_newcode": "2212208900",
+    "match_keywords": [
+      "三盛国际公园"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安五四北超大型品质标杆大盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "鹤林新城",
+    "search_keyword": "鹤林新城",
+    "fang_newcode": "2211895518",
+    "match_keywords": [
+      "鹤林新城"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安东二环高租售活跃度大社区"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "岳峰新城",
+    "search_keyword": "岳峰新城",
+    "fang_newcode": "2211150988",
+    "match_keywords": [
+      "岳峰新城"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安东二环泰禾旁大型刚需社区"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "香开新城",
+    "search_keyword": "香开新城",
+    "fang_newcode": "2212044292",
+    "match_keywords": [
+      "香开新城"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安茶会/东二环品质改善盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "万科金域榕郡",
+    "search_keyword": "金域榕郡",
+    "fang_newcode": "2211472702",
+    "match_keywords": [
+      "金域榕郡"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安新店/五四北经典万科大盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "鲁能公馆",
+    "search_keyword": "鲁能公馆",
+    "fang_newcode": "2211150876",
+    "match_keywords": [
+      "鲁能公馆"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安新店/五四北次新热门社区"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "首开融侨尚东区",
+    "search_keyword": "尚东区",
+    "fang_newcode": "2211150930",
+    "match_keywords": [
+      "尚东区"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安远洋路/王庄商圈热门次新盘"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "融侨悦城",
+    "search_keyword": "融侨悦城",
+    "fang_newcode": "2212122704",
+    "match_keywords": [
+      "融侨悦城"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安东二环板块品质住宅"
+  },
+  {
+    "district": "晋安区",
+    "display_name": "茶园新苑",
+    "search_keyword": "茶园新苑",
+    "fang_newcode": "2211151620",
+    "match_keywords": [
+      "茶园新苑"
+    ],
+    "property_segment": "residential",
+    "notes": "晋安火车站/茶园成熟刚需大社区"
+  }
+]

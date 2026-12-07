@@ -1,0 +1,42 @@
+[package]
+name = "home-viewer"
+version = "0.1.0"
+description = "全国指定小区每日房产租售比无感监测桌面应用（Tauri v2 + Rust）"
+edition = "2021"
+
+[lib]
+name = "home_viewer_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "home-viewer"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "gzip", "deflate", "native-tls"] }
+scraper = "0.22"
+encoding_rs = "0.8"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+csv = "1"
+tiny_http = "0.12"
+once_cell = "1"
+log = "0.4"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
