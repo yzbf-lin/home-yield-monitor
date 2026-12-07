@@ -83,7 +83,7 @@ jobs:
         working-directory: src-tauri
         env:
           CI: "true"
-        run: tauri build --target ${{ matrix.target }} --bundles nsis,msi
+        run: tauri build --target ${{ matrix.target }}
 
       - name: Collect Windows release assets
         if: runner.os == 'Windows'

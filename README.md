@@ -1,77 +1,72 @@
-# 小区租售比日度监测台（HomeViewer · Tauri v2 跨平台桌面版）
+# 小区租售比日度监测台（HomeViewer）
 
-基于 **Tauri v2（Rust + Windows WebView2 / macOS WKWebView）** 构建的零 Python 原生桌面应用，用于每日无感监测全国 600+ 城市指定住宅与公寓小区的**毛/净年化租售比**、挂牌单价分布、区域横向对比与历史走势。
+一款开箱即用的跨平台桌面工具（支持 Windows / macOS），用于每日自动追踪全国 600+ 城市指定住宅与公寓小区的**毛 / 净年化租售比**、挂牌单价分布、区域横向对比与长期走势。
 
-## 核心架构（零 Python · 跨平台）
+---
 
-- **原生单文件桌面程序（Windows & macOS）**：
-  - **原生系统 WebView 窗口**：直接内嵌液态玻璃（Liquid Glass）前端资源，支持亮/暗/跟随系统三态切换 + 6 套主流官方配色（Tailwind CSS v4 / Apple HIG / Stripe / Catppuccin / Nord / Rosé Pine），实时同步窗口暗/亮模式。
-  - **静态 SQLite 3（WAL）**：通过 `rusqlite (bundled)` 读写本地 `home_viewer.db`（便携模式保存在目录 `data/`，安装版自动存于系统用户应用数据目录），零外部运行库依赖。
-  - **七大数据源分平台串行采集引擎（支持自由切换、主备补缺、多源融合与本地 Cookie 登录态）**：纯 Rust 实现 **房天下（623 城）**、**幸福里（`m.xflapp.com` 零验证码全国纯 JSON 接口，售/租/基准全支持）**、**917房产网（252 城，海西/福州/厦门等含麦田与个人房东）**、**我爱我家移动（京沪杭宁苏津太锡昌常 10 城，直营+相寓）**、**贝壳找房（`ke.com` 138 城，粘贴本机浏览器登录 Cookie 解锁全量挂牌）**、**安居客移动（623 城售/租/基准）**、**58同城移动（623 城售/租替补源）** 及 **链家/贝壳公开体量接口**。各平台独立串行泳道（零同站并发 + +15%~+45% 随机抖动间隔；安居客与 58 共享 3.8s+ 礼貌锁与批量限额），内置跨源去重、首屏推荐区隔离、当日正常快照保护及遇风控自动熔断，绝不自动读取浏览器 Cookie 库、绝不绕过任何验证码或登录墙。
-  - **灵活策略编排、实时健康遥测与本地 Cookie 配置**：支持 `智能主备补缺（默认）`、`多源融合校核` 及任意单源切换；顶栏实时显示源熔断/降级/Cookie 过期状态，弹窗内支持自定义优先级、本地 Cookie 粘贴/清除/一键实测连通性，以及全源实时探活对比。
-  - **高精度统计分析**：经纪人近似重复铺房合并、Tukey IQR 异常值过滤、室数/面积/标题细分、毛/净双口径实时试算与历史回算。
-  - **Windows 原生无黑窗定时同步**：`HomeViewerDailySync` 计划任务直接调用 `home-viewer.exe --sync-silent`（GUI 子系统零控制台弹窗，每日 `09:30` + 开机幂等补采，支持休眠补跑）。
+## 核心功能
 
-## 安装与使用
+### 1. 毛 / 净双口径租售比监测与成本测算
+- 自动按日采集挂牌二手房与整租房源，自动剔除法拍房与合租房，合并经纪人近似重复铺房，并通过 Tukey IQR 过滤极端异常报价。
+- 同步测算**毛年化租售比**（挂牌口径）与**净年化租售比**（扣减议价折让、年空置期、持有成本与交易税费），单盘详情页支持实时拖动参数试算并回算历史净回报。
+- 支持同一小区按**物业板块**（公寓/住宅/别墅）、**面积区间**、**室数**（如 1 室单层 vs 2 室复式 LOFT）及**标题关键词**拆分独立赛道监控。
 
-1. **直接下载预编译安装包（推荐）**
-   - 前往本仓库 **Releases** 页面下载对应系统版本：
-     - **Windows (x64)**：`HomeViewer_*_windows-x64-setup.exe`（NSIS 安装版）、`.msi` 或 `-portable.exe`（绿色便携版）
-     - **macOS (Apple Silicon / Intel)**：`HomeViewer_*_macos-arm64.dmg` / `macos-x64.dmg`（如首次打开提示未公证，执行 `xattr -cr /Applications/HomeViewer.app` 即可）
-   - Windows 用户也可在应用左下角点击「**快捷键**」（或按 `?`）一键添加至开始菜单或桌面。
-2. **命令行常用指令**
-   ```powershell
-   # 启动原生桌面窗口
-   .\home-viewer.exe
+### 2. 多维度视图与近 12 个月房价参考
+- **大盘总览**：展示全城/分区毛净租售比中位、收益区间分布、高回报赛道 Top 榜及历史走势。
+- **区域对比**：横向比较各区域中位租售比、最高回报代表盘，并内置近 12 个月官方月度二手房价参考走势。
+- **楼盘排行与单盘研报**：支持按毛/净租售比、售单价、租单价、样本量多维排序；单盘可下钻查看房源散点图、逐条挂牌审计与原页面直达链接。
 
-   # 静默执行当日幂等采集（计划任务默认调用，零黑框）
-   .\home-viewer.exe --sync-silent
+### 3. 七大数据源自由切换与融合校核
+- 内置 **房天下、幸福里、917房产网、我爱我家、贝壳找房、安居客移动、58同城移动** 七大平台及链家/贝壳公开在售/在租体量参照。
+- 支持**智能主备补缺**（默认）、**多源融合校核**（跨平台自动去重并在单盘页展示分源均价对照）及任意单源切换，也可对单个小区指定专属数据源。
+- 各平台独立串行礼貌限速，单一数据源遇限流或失效时自动隔离并熔断，不影响其余数据源正常统计，顶栏与弹窗内可实时查看各平台健康状态及告警记录。
+- 支持在应用内手动粘贴本机浏览器登录 **Cookie**（如解锁贝壳找房挂牌或提升安居客/58 配额），并可一键验证连通性；Cookie 仅存于本地，不上传任何第三方。
 
-   # 强制重新采集今日数据（可指定临时覆盖策略：auto_fallback / multi_merge / fang / xingfuli / 917fc / 5i5j / beike / anjuke / wuba）
-   .\home-viewer.exe --sync --force
-   .\home-viewer.exe --sync --force --source xingfuli
-   .\home-viewer.exe --sync --force --source multi_merge
+### 4. 快捷添加与无感每日自动更新
+- **三种添加方式**：在线搜索单盘添加、按城市与区域一键拉取热门 Top N 楼盘批量扩容、批量粘贴小区名自动导入。
+- **自动更新与数据导出**：支持设置每日无感后台定时更新（Windows 支持计划任务与开机自动补采），并支持随时导出全量或单盘 CSV / JSON 数据。
+- **多主题外观**：内置 6 套官方配色方案，支持亮色 / 深色 / 跟随系统三态切换。
 
-   # 实时探活对比指定城市小区的全部数据源（不写入数据库）
-   .\home-viewer.exe --probe-sources --city 福州 --keyword 中海寰宇
-   .\home-viewer.exe --probe-sources --city 北京 --keyword 望京西园
+---
 
-   # 可选：以纯 Rust 启动本地 HTTP 预览服务（默认 http://127.0.0.1:8765）
-   .\home-viewer.exe --serve --port 8765
+## 使用指南
 
-   # 管理 Windows 计划任务与快捷方式
-   .\home-viewer.exe --schedule install --time 09:30
-   .\home-viewer.exe --install-shortcut --start-menu --desktop
-   ```
+### 第一步：下载并安装
+前往本仓库右侧 **Releases** 页面下载对应系统版本：
+- **Windows (x64)**：
+  - `HomeViewer_*_windows-x64-setup.exe`（安装版，推荐）
+  - `HomeViewer_*_windows-x64-portable.exe`（免安装单文件绿色版）
+  - `HomeViewer_*_windows-x64.msi`（MSI 安装包）
+- **macOS**：
+  - Apple Silicon（M1 / M2 / M3 / M4）：下载 `HomeViewer_*_macos-arm64.dmg`
+  - Intel 芯片：下载 `HomeViewer_*_macos-x64.dmg`
+  - 若首次打开提示“无法验证开发者”或“已损坏”，将应用拖入「应用程序」后在终端执行一次：
+    ```bash
+    xattr -cr /Applications/HomeViewer.app
+    ```
 
-## 目录结构
+### 第二步：添加并采集监控小区
+1. 打开应用后，点击右上角 **「+ 添加」**：
+   - **单盘添加**：输入城市与小区关键词，点击「在线检索小区」选中目标，可按需设置面积范围或室数细分后保存。
+   - **区域热门扩容**：切换至「区域热门扩容」，选择城市、区县和 Top N，勾选未监控楼盘一键批量加入。
+   - **批量粘贴导入**：每行粘贴一个小区名，自动匹配入库并开始采集。
+2. 点击顶部 **「立即采集」** 可刷新全部启用小区，或在单盘页点击 **「采集此小区」** 单独更新。
 
-```text
-├── .github/workflows/        # GitHub Actions CI & Windows/macOS 自动打包发布
-├── assets/home_viewer.ico    # 多分辨率液态玻璃专属图标
-├── frontend/                 # 纯原生 HTML / CSS / JS 液态玻璃界面（构建时内嵌）
-└── src-tauri/                # Rust + Tauri v2 源码与测试
-    ├── Cargo.toml
-    ├── tauri.conf.json
-    ├── icons/                # 跨平台图标集（PNG + ICO）
-    ├── data/                 # 内嵌 600+ 城市词表与福州 50 盘预置清单
-    ├── src/                  # config / models / db / analytics / fang / xingfuli / fc917 / five_i_five_j / beike / anjuke / wuba / lianjia / sources / service / scheduler / shortcuts / http_server / lib / main
-    └── tests/                # Rust 单元、集成与 103 盘回放一致性测试
-```
+### 第三步：切换数据源与配置 Cookie（可选）
+1. 点击顶栏 **「数据源」** 按钮可打开数据源管理面板：
+   - 选择全局采集策略（推荐使用 **智能主备补缺** 或 **多源融合校核**），并自由调整平台优先级与启停开关。
+   - 点击 **「立即全源实测」** 可对任意城市小区进行 7 源实时探活对比（不写入数据库）。
+2. 如需解锁 **贝壳找房** 挂牌数据：
+   - 在面板第 3 节选择「贝壳找房」，点击 **「打开官网登录页 ↗」** 并在浏览器登录；
+   - 按 `F12` 打开开发者工具 → 切至 `Network` → 复制任意 `*.ke.com` 请求头中的 `Cookie` 值；
+   - 粘贴到输入框点击 **「保存 Cookie」**，再点击 **「验证当前 Cookie」** 即可生效。
 
-## 从源码重新构建与测试
-
-需本机安装 Rust 工具链（Windows 需 MSVC + WebView2；macOS 需 Xcode Command Line Tools）：
-
-```bash
-cd src-tauri
-cargo test
-cargo build --release
-```
-
-使用 GitHub Actions 自动发布新版本：
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+### 第四步：开启定时更新与常用快捷键
+- **每日定时更新（Windows）**：点击顶栏定时状态胶囊，设定每日更新时间并保存即可在后台静默运行。
+- **高频快捷键**：
+  - `Ctrl + K` 或 `/`：快速搜索监控小区
+  - `↑` / `↓`：切换上 / 下一个小区
+  - `Ctrl + 1 / 2 / 3 / 4`：在大盘总览 / 区域对比 / 楼盘排行 / 单盘研报间切换
+  - `Ctrl + N`：添加新小区
+  - `Ctrl + Shift + D`：一键切换亮色 / 深色模式
+  - `?`：查看全部快捷键说明
