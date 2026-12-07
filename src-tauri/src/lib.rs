@@ -16,6 +16,7 @@ pub mod scheduler;
 pub mod service;
 pub mod shortcuts;
 pub mod sources;
+pub mod update;
 pub mod wuba;
 pub mod xingfuli;
 
@@ -29,6 +30,7 @@ use crate::service::{AddCommunityInput, BatchAddItem, HomeViewerService, SyncCoo
 use crate::shortcuts::{
     get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
 };
+use crate::update::UpdateManager;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tauri::{Manager, State, Theme};
@@ -36,6 +38,7 @@ use tauri::{Manager, State, Theme};
 pub struct AppState {
     pub service: Arc<HomeViewerService>,
     pub coordinator: Arc<SyncCoordinator>,
+    pub updater: Arc<UpdateManager>,
     pub paths: AppPaths,
 }
 
@@ -641,6 +644,60 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn get_app_update_status(state: State<'_, AppState>) -> Result<Value, String> {
+    Ok(json!(state.updater.status()))
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppState>) -> Result<Value, String> {
+    let updater = Arc::clone(&state.updater);
+    tauri::async_runtime::spawn_blocking(move || {
+        updater
+            .check()
+            .map(|st| json!(st))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn download_app_update(state: State<'_, AppState>) -> Result<Value, String> {
+    let updater = Arc::clone(&state.updater);
+    tauri::async_runtime::spawn_blocking(move || {
+        updater
+            .download()
+            .map(|st| json!(st))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let updater = Arc::clone(&state.updater);
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        updater.install().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let need_exit = status.restart_required;
+    let payload = json!(status);
+    if need_exit {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            app.exit(0);
+        });
+    }
+    Ok(payload)
+}
+
 pub fn run_desktop_app(paths: AppPaths) {
     let service = Arc::new(
         HomeViewerService::new(paths.clone()).expect("failed to initialize HomeViewerService"),
@@ -652,6 +709,7 @@ pub fn run_desktop_app(paths: AppPaths) {
     println!("[home-viewer] Watchlist: {comm_count} communities");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
+    let updater = UpdateManager::new(paths.clone());
 
     let startup_svc = Arc::clone(&service);
     let startup_coord = Arc::clone(&coordinator);
@@ -660,6 +718,7 @@ pub fn run_desktop_app(paths: AppPaths) {
         .manage(AppState {
             service,
             coordinator,
+            updater,
             paths,
         })
         .setup(move |app| {
@@ -697,6 +756,10 @@ pub fn run_desktop_app(paths: AppPaths) {
             manage_schedule,
             cmd_get_desktop_status,
             manage_desktop_shortcut,
+            get_app_update_status,
+            check_app_update,
+            download_app_update,
+            install_app_update,
             export_data,
             set_window_theme,
             window_minimize,

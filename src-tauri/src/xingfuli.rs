@@ -410,15 +410,75 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         .get("data")?;
 
     let ni = nd.get("neighborhood_info").unwrap_or(&Value::Null);
-    let price_num = nd
+    let price_left = nd
         .get("price_category")
         .and_then(|p| p.get("price_left"))
-        .and_then(|l| l.get("price_num"))
+        .unwrap_or(&Value::Null);
+    let price_num = price_left
+        .get("price_num")
         .and_then(|v| match v {
             Value::String(s) => parse_comma_float(s),
             Value::Number(n) => n.as_f64(),
             _ => None,
         });
+
+    let mut base_map: HashMap<&str, String> = HashMap::new();
+    if let Some(arr) = nd.get("base_info").and_then(|v| v.as_array()) {
+        for it in arr {
+            let k = it.get("attr").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let v = it.get("value").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !k.is_empty() && !v.is_empty() && v != "-" && v != "暂无数据" {
+                base_map.insert(k, v.to_string());
+            }
+        }
+    }
+
+    let mut mom_pct: Option<f64> = None;
+    if let Some(arr) = nd.get("core_info").and_then(|v| v.as_array()) {
+        for it in arr {
+            if it.get("id").and_then(|v| v.as_str()) == Some("avg_month_up") {
+                if let Some(v) = it.get("val").and_then(|x| x.as_f64()) {
+                    mom_pct = Some(round_digits(v, 2));
+                }
+            }
+        }
+    }
+    if mom_pct.is_none() {
+        if let Some(tnum) = price_left.get("trend_num").and_then(|v| v.as_str()) {
+            if tnum.contains("持平") {
+                mom_pct = Some(0.0);
+            } else if let Some(val) = parse_comma_float(tnum) {
+                let icon = price_left
+                    .get("trend_icon_type")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                mom_pct = Some(if icon == 2 { -val.abs() } else { val });
+            }
+        }
+    }
+
+    // Bizcircle latest monthly average price from `price_trend` (stored in fen/sqm -> / 100.0)
+    let bizcircle_price_sqm = nd
+        .get("price_trend")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|t| t.get("item_type").and_then(|x| x.as_i64()) == Some(1))
+                .or_else(|| arr.get(1))
+        })
+        .and_then(|t| t.get("values").and_then(|v| v.as_array()))
+        .and_then(|vals| vals.last())
+        .and_then(|last| {
+            last.get("Price")
+                .or_else(|| last.get("price"))
+                .and_then(|v| match v {
+                    Value::Number(n) => n.as_f64(),
+                    Value::String(s) => parse_comma_float(s),
+                    _ => None,
+                })
+        })
+        .map(|raw| if raw > 200_000.0 { round_digits(raw / 100.0, 0) } else { round_digits(raw, 0) })
+        .filter(|&p| p > 500.0);
 
     let comm_name = ni
         .get("name")
@@ -427,6 +487,21 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         .unwrap_or("")
         .trim()
         .to_string();
+
+    let build_year = base_map
+        .get("建造年代")
+        .cloned()
+        .or_else(|| {
+            ni.get("building_years")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    let total_households = base_map
+        .get("总户数")
+        .map(|s| if s.ends_with('户') { s.clone() } else { format!("{s}户") })
+        .unwrap_or_default();
 
     Some(BenchmarkInfo {
         fang_newcode: String::new(),
@@ -446,19 +521,15 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        build_year: ni
-            .get("building_years")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        property_type: String::new(),
-        total_households: String::new(),
-        property_fee: String::new(),
+        build_year,
+        property_type: base_map.get("物业类型").cloned().unwrap_or_default(),
+        total_households,
+        property_fee: base_map.get("物业费").cloned().unwrap_or_default(),
         benchmark_price_sqm: price_num,
-        benchmark_mom_pct: None,
+        benchmark_mom_pct: mom_pct,
         weekly_price_sqm: None,
         weekly_wow_pct: None,
-        bizcircle_price_sqm: None,
+        bizcircle_price_sqm,
         heat_level: String::new(),
         source_url: url.to_string(),
         source: "xingfuli".to_string(),

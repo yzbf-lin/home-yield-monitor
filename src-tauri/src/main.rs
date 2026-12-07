@@ -11,6 +11,8 @@ use home_viewer_lib::service::{BatchAddItem, HomeViewerService};
 use home_viewer_lib::shortcuts::{
     get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
 };
+use home_viewer_lib::update::run_apply_update_helper;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -26,6 +28,34 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // 0. Detached self-update helper mode (runs before DB/Tauri init so zero file locks are held)
+    if has_flag(&args, "--apply-update") {
+        let pid: u32 = arg_value(&args, "--pid")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let source = arg_value(&args, "--source").map(PathBuf::from);
+        let target = arg_value(&args, "--target").map(PathBuf::from);
+        let started = arg_value(&args, "--started").map(PathBuf::from);
+        let log = arg_value(&args, "--log").map(PathBuf::from);
+        let relaunch = !has_flag(&args, "--no-relaunch");
+        if let (Some(src), Some(dst)) = (source, target) {
+            let code = match run_apply_update_helper(
+                pid,
+                &src,
+                &dst,
+                started.as_deref(),
+                log.as_deref(),
+                relaunch,
+            ) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            };
+            std::process::exit(code);
+        }
+        std::process::exit(2);
+    }
+
     let paths = AppPaths::resolve();
 
     // 1. Silent scheduled sync mode (invoked by Windows Task Scheduler with zero console popup)

@@ -18,32 +18,34 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const KNOWN_SOURCES: &[&str] = &[
-    "fang",
+    "beike",
     "xingfuli",
+    "fang",
     "917fc",
     "5i5j",
-    "beike",
     "anjuke",
     "wuba",
 ];
+pub const CORE_SOURCES: &[&str] = &["beike", "xingfuli"];
 pub const ALL_TRACKED_SOURCES: &[&str] = &[
-    "fang",
+    "beike",
     "xingfuli",
+    "fang",
     "917fc",
     "5i5j",
-    "beike",
     "anjuke",
     "wuba",
     "lianjia_beike",
 ];
 pub const VALID_STRATEGIES: &[&str] = &[
+    "core_first",
     "auto_fallback",
     "multi_merge",
-    "fang",
+    "beike",
     "xingfuli",
+    "fang",
     "917fc",
     "5i5j",
-    "beike",
     "anjuke",
     "wuba",
 ];
@@ -80,7 +82,7 @@ pub struct SourceConfig {
 }
 
 fn default_strategy() -> String {
-    "auto_fallback".to_string()
+    "core_first".to_string()
 }
 
 fn default_priority() -> Vec<String> {
@@ -131,7 +133,7 @@ impl SourceConfig {
             }
         }
         if enabled.is_empty() {
-            enabled.push("fang".to_string());
+            enabled.push("xingfuli".to_string());
         }
         self.enabled_sources = enabled;
         self.min_samples_before_fallback = self.min_samples_before_fallback.clamp(1, 20);
@@ -932,6 +934,7 @@ impl SourceManager {
                 "id": id,
                 "name": name,
                 "short_name": short_name,
+                "tier": if CORE_SOURCES.contains(&id) { "core" } else { "supplement" },
                 "channels": channels,
                 "city_count": count_cities_for_source(id),
                 "enabled": cfg.is_enabled(id),
@@ -1044,13 +1047,22 @@ impl SourceManager {
         }
     }
 
+    /// Plan ordered sources for one channel plus `wave0_merge_n` — the number of leading
+    /// sources fetched and merged together in Wave 0 before deficit-based fallback activates.
+    ///
+    /// - `core_first`: Beike + Xingfuli form the core tier (fetched & merged together in Wave 0);
+    ///   other enabled sources (`fang`, `917fc`, `5i5j`, `anjuke`, `wuba`) only act as supplemental
+    ///   fallback when core valid samples < `min_samples_before_fallback`.
+    /// - `auto_fallback`: top-1 enabled source in priority order, deficit fallback to subsequent ones.
+    /// - `multi_merge`: all ready enabled sources merged in Wave 0.
+    /// - explicit single source: only that source (falls back to ordered_enabled if city unsupported).
     pub fn plan_sources_for_channel(
         &self,
         cfg: &SourceConfig,
         strategy: &str,
         city_info: Option<&CityInfo>,
         _channel: &str,
-    ) -> (Vec<String>, bool /* merge_all */) {
+    ) -> (Vec<String>, usize /* wave0_merge_n */) {
         let supports_city = |src: &str| -> bool {
             match city_info {
                 Some(ci) => ci.supports_source(src),
@@ -1058,7 +1070,7 @@ impl SourceManager {
             }
         };
         let ready_for_auto = |src: &str| -> bool {
-            // Skip unconfigured cookie-required platforms (beike) in auto/multi modes
+            // Skip unconfigured cookie-required platforms (beike) in auto/core/multi modes
             if src == "beike" && !self.http.has_platform_cookie("beike") {
                 return false;
             }
@@ -1073,16 +1085,42 @@ impl SourceManager {
             .collect();
 
         match strategy {
-            "multi_merge" => (ordered_enabled, true),
-            "auto_fallback" => (ordered_enabled, false),
+            "core_first" => {
+                let mut core: Vec<String> = ordered_enabled
+                    .iter()
+                    .filter(|s| CORE_SOURCES.contains(&s.as_str()))
+                    .cloned()
+                    .collect();
+                let supp: Vec<String> = ordered_enabled
+                    .iter()
+                    .filter(|s| !CORE_SOURCES.contains(&s.as_str()))
+                    .cloned()
+                    .collect();
+                let core_n = core.len();
+                core.extend(supp);
+                let wave0_n = if core_n > 0 { core_n } else { core.len().min(1) };
+                (core, wave0_n)
+            }
+            "multi_merge" => {
+                let n = ordered_enabled.len();
+                (ordered_enabled, n)
+            }
+            "auto_fallback" => {
+                let n = ordered_enabled.len().min(1);
+                (ordered_enabled, n)
+            }
             explicit if KNOWN_SOURCES.contains(&explicit) => {
                 if supports_city(explicit) {
-                    (vec![explicit.to_string()], false)
+                    (vec![explicit.to_string()], 1)
                 } else {
-                    (ordered_enabled, false)
+                    let n = ordered_enabled.len().min(1);
+                    (ordered_enabled, n)
                 }
             }
-            _ => (ordered_enabled, false),
+            _ => {
+                let n = ordered_enabled.len().min(1);
+                (ordered_enabled, n)
+            }
         }
     }
 
@@ -1592,9 +1630,9 @@ impl SourceManager {
             city_info: Option<CityInfo>,
             strategy: String,
             sale_plan: Vec<String>,
-            sale_merge: bool,
+            sale_wave0_n: usize,
             rent_plan: Vec<String>,
-            rent_merge: bool,
+            rent_wave0_n: usize,
             bm_plan: Vec<String>,
         }
 
@@ -1603,9 +1641,9 @@ impl SourceManager {
             .map(|c| {
                 let ci = resolve_city(&c.city).or_else(|| resolve_city(&c.city_code));
                 let strategy = self.effective_strategy(global_cfg, &c.source_preference);
-                let (sale_plan, sale_merge) =
+                let (sale_plan, sale_wave0_n) =
                     self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "sale");
-                let (rent_plan, rent_merge) =
+                let (rent_plan, rent_wave0_n) =
                     self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "rent");
                 let (bm_plan, _) =
                     self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "benchmark");
@@ -1613,15 +1651,15 @@ impl SourceManager {
                     city_info: ci,
                     strategy,
                     sale_plan,
-                    sale_merge,
+                    sale_wave0_n,
                     rent_plan,
-                    rent_merge,
+                    rent_wave0_n,
                     bm_plan,
                 }
             })
             .collect();
 
-        // Wave 0
+        // Wave 0 (Core tier for `core_first`, primary for `auto_fallback`, or all for `multi_merge`)
         {
             let mut queues: BTreeMap<String, Vec<PlatformTask>> = BTreeMap::new();
             let mut seen_sale: HashSet<SaleTaskKey> = HashSet::new();
@@ -1630,11 +1668,8 @@ impl SourceManager {
             let mut seen_lj: HashSet<LianjiaTaskKey> = HashSet::new();
 
             for (comm, cp) in communities.iter().zip(plans.iter()) {
-                let sale_srcs: &[String] = if cp.sale_merge {
-                    &cp.sale_plan
-                } else {
-                    &cp.sale_plan[..cp.sale_plan.len().min(1)]
-                };
+                let sale_srcs: &[String] =
+                    &cp.sale_plan[..cp.sale_plan.len().min(cp.sale_wave0_n)];
                 for src_id in sale_srcs {
                     let key = (
                         src_id.clone(),
@@ -1656,11 +1691,8 @@ impl SourceManager {
                     }
                 }
 
-                let rent_srcs: &[String] = if cp.rent_merge {
-                    &cp.rent_plan
-                } else {
-                    &cp.rent_plan[..cp.rent_plan.len().min(1)]
-                };
+                let rent_srcs: &[String] =
+                    &cp.rent_plan[..cp.rent_plan.len().min(cp.rent_wave0_n)];
                 for src_id in rent_srcs {
                     let key = (
                         src_id.clone(),
@@ -1719,8 +1751,10 @@ impl SourceManager {
                 }
             }
 
-            let wave_title = if plans.iter().any(|p| p.sale_merge || p.rent_merge) {
-                "分平台独立串行采集中（零同站并发）"
+            let wave_title = if plans.iter().any(|p| p.strategy == "multi_merge") {
+                "分平台独立串行采集中（全源融合 · 零同站并发）"
+            } else if plans.iter().any(|p| p.strategy == "core_first") {
+                "第 1 轮：核心源（贝壳/幸福里）分平台串行采集中"
             } else {
                 "第 1 轮：主源分平台串行采集中"
             };
@@ -1733,7 +1767,7 @@ impl SourceManager {
             );
         }
 
-        // Deficit-only Fallback Waves 1..KNOWN_SOURCES.len()
+        // Deficit-only Supplemental Fallback Waves 1..KNOWN_SOURCES.len()
         let target_min = global_cfg.min_samples_before_fallback;
         for wave_idx in 1..KNOWN_SOURCES.len() {
             let mut queues: BTreeMap<String, Vec<PlatformTask>> = BTreeMap::new();
@@ -1742,7 +1776,10 @@ impl SourceManager {
             let mut seen_bm: HashSet<BenchmarkTaskKey> = HashSet::new();
 
             for (comm, cp) in communities.iter().zip(plans.iter()) {
-                if cp.sale_merge && cp.rent_merge {
+                if cp.sale_wave0_n >= cp.sale_plan.len()
+                    && cp.rent_wave0_n >= cp.rent_plan.len()
+                    && wave_idx >= cp.bm_plan.len()
+                {
                     continue;
                 }
                 if KNOWN_SOURCES.contains(&cp.strategy.as_str()) {
@@ -1751,7 +1788,7 @@ impl SourceManager {
                     }
                 }
 
-                if !cp.sale_merge && wave_idx < cp.sale_plan.len() {
+                if wave_idx >= cp.sale_wave0_n && wave_idx < cp.sale_plan.len() {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
                     for prev_src in &cp.sale_plan[..wave_idx] {
@@ -1786,13 +1823,13 @@ impl SourceManager {
                                     city_info: cp.city_info.clone(),
                                     min_area: comm.min_area,
                                     max_area: comm.max_area,
-                                    label: format!("备源售 · {}", comm.display_name),
+                                    label: format!("辅源售 · {}", comm.display_name),
                                 });
                         }
                     }
                 }
 
-                if !cp.rent_merge && wave_idx < cp.rent_plan.len() {
+                if wave_idx >= cp.rent_wave0_n && wave_idx < cp.rent_plan.len() {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
                     for prev_src in &cp.rent_plan[..wave_idx] {
@@ -1823,7 +1860,7 @@ impl SourceManager {
                                 .push(PlatformTask::Rent {
                                     key,
                                     city_info: cp.city_info.clone(),
-                                    label: format!("备源租 · {}", comm.display_name),
+                                    label: format!("辅源租 · {}", comm.display_name),
                                 });
                         }
                     }
@@ -1863,7 +1900,7 @@ impl SourceManager {
                                     .push(PlatformTask::Benchmark {
                                         key,
                                         city_info: cp.city_info.clone(),
-                                        label: format!("备源基准 · {}", comm.display_name),
+                                        label: format!("辅源基准 · {}", comm.display_name),
                                     });
                             }
                         }
@@ -1874,7 +1911,7 @@ impl SourceManager {
             if queues.is_empty() {
                 break;
             }
-            let wave_title = format!("第 {} 轮：备源缺口自动补采中", wave_idx + 1);
+            let wave_title = format!("第 {} 轮：辅助源缺口自动补采中", wave_idx + 1);
             self.run_platform_wave(
                 &wave_title,
                 queues,
@@ -1897,11 +1934,11 @@ impl SourceManager {
         let strategy = self.effective_strategy(global_cfg, &comm.source_preference);
         let target_min = global_cfg.min_samples_before_fallback;
 
-        let (sale_plan, sale_merge) =
+        let (sale_plan, sale_wave0_n) =
             self.plan_sources_for_channel(global_cfg, &strategy, city_info.as_ref(), "sale");
         let sale = self.assemble_channel(
             &sale_plan,
-            sale_merge,
+            sale_wave0_n,
             &strategy,
             target_min,
             comm,
@@ -1917,11 +1954,11 @@ impl SourceManager {
             },
         );
 
-        let (rent_plan, rent_merge) =
+        let (rent_plan, rent_wave0_n) =
             self.plan_sources_for_channel(global_cfg, &strategy, city_info.as_ref(), "rent");
         let rent = self.assemble_channel(
             &rent_plan,
-            rent_merge,
+            rent_wave0_n,
             &strategy,
             target_min,
             comm,
@@ -1972,7 +2009,7 @@ impl SourceManager {
     fn assemble_channel<'a, G>(
         &self,
         plan: &[String],
-        merge_all: bool,
+        initial_merge_n: usize,
         strategy: &str,
         target_min: usize,
         comm: &Community,
@@ -1988,8 +2025,14 @@ impl SourceManager {
         let mut attempts: Vec<Value> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let ch_cn = if listing_type == "sale" { "二手房" } else { "租房" };
+        let merge_all = strategy == "multi_merge";
 
-        for src_id in plan {
+        for (idx, src_id) in plan.iter().enumerate() {
+            let tier = if CORE_SOURCES.contains(&src_id.as_str()) {
+                "core"
+            } else {
+                "supplement"
+            };
             let Some(rec) = lookup(src_id) else {
                 continue;
             };
@@ -1999,6 +2042,7 @@ impl SourceManager {
                 attempts.push(json!({
                     "source": src_id,
                     "source_label": source_display_name(src_id),
+                    "tier": tier,
                     "status": kind,
                     "raw_count": 0,
                     "matched_valid": 0,
@@ -2023,6 +2067,7 @@ impl SourceManager {
             attempts.push(json!({
                 "source": src_id,
                 "source_label": source_display_name(src_id),
+                "tier": tier,
                 "status": if matched_n > 0 { "ok" } else { "empty" },
                 "raw_count": raw_n,
                 "matched_valid": matched_n,
@@ -2030,7 +2075,7 @@ impl SourceManager {
                 "detail": rec.raw_meta,
             }));
 
-            if !merge_all {
+            if !merge_all && (idx + 1) >= initial_merge_n {
                 let total_matched = count_matched_eligible(&all_listings, comm, listing_type);
                 if KNOWN_SOURCES.contains(&strategy) || total_matched >= target_min {
                     break;
@@ -2631,11 +2676,11 @@ impl SourceManager {
                 .join()
                 .unwrap_or_else(|_| (json!({"id":"anjuke","status":"error"}), json!({"id":"wuba","status":"error"})));
             vec![
-                h_fang.join().unwrap_or_else(|_| json!({"id": "fang", "status": "error"})),
+                h_beike.join().unwrap_or_else(|_| json!({"id": "beike", "status": "error"})),
                 h_xfl.join().unwrap_or_else(|_| json!({"id": "xingfuli", "status": "error"})),
+                h_fang.join().unwrap_or_else(|_| json!({"id": "fang", "status": "error"})),
                 h_917.join().unwrap_or_else(|_| json!({"id": "917fc", "status": "error"})),
                 h_5i5j.join().unwrap_or_else(|_| json!({"id": "5i5j", "status": "error"})),
-                h_beike.join().unwrap_or_else(|_| json!({"id": "beike", "status": "error"})),
                 row_ajk,
                 row_wuba,
                 h_lj.join().unwrap_or_else(|_| json!({"id": "lianjia_beike", "status": "error"})),

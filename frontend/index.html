@@ -191,6 +191,22 @@
           <span>+ 添加</span>
         </button>
 
+        <!-- Settings Quick Entry (with live update badge) -->
+        <button
+          type="button"
+          class="btn-chrome-icon btn-settings-entry"
+          id="btnOpenSettings"
+          title="设置与版本检查更新 (Ctrl+,)"
+          aria-label="设置与版本检查更新"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.2" />
+            <path d="M13.3 8a5.3 5.3 0 0 0-.08-.9l1.28-.98-1.2-2.08-1.52.52a5.2 5.2 0 0 0-1.56-.9L9.9 2.1H7.5l-.32 1.56a5.2 5.2 0 0 0-1.56.9l-1.52-.52-1.2 2.08 1.28.98a5.3 5.3 0 0 0 0 1.8l-1.28.98 1.2 2.08 1.52-.52a5.2 5.2 0 0 0 1.56.9l.32 1.56h2.4l.32-1.56a5.2 5.2 0 0 0 1.56-.9l1.52.52 1.2-2.08-1.28-.98c.05-.3.08-.6.08-.9Z" />
+          </svg>
+          <span class="update-dot hidden" id="settingsUpdateDot" aria-hidden="true"></span>
+        </button>
+
         <!-- Consolidated App Menu Dropdown -->
         <div class="dtb-menu-group" id="appMenuGroup" data-menu="app">
           <button
@@ -246,6 +262,11 @@
             </button>
             <div class="dtb-sep" role="separator"></div>
             <div class="dtb-section-label">系统与窗口</div>
+            <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-settings">
+              <span class="dtb-item-check" aria-hidden="true"></span>
+              <span class="dtb-item-label">设置与检查更新…</span>
+              <span class="dtb-item-kbd">Ctrl+,</span>
+            </button>
             <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-schedule">
               <span class="dtb-item-check" aria-hidden="true"></span>
               <span class="dtb-item-label">每日定时与运行日志…</span>
@@ -351,6 +372,7 @@
             <a href="/api/export?format=csv" class="text-link" download>导出 CSV</a>
             <button type="button" class="text-link" id="btnOpenScheduleFoot">更新日志</button>
             <button type="button" class="text-link" id="btnOpenDesktopModal">快捷键</button>
+            <button type="button" class="text-link" id="btnOpenSettingsFoot">设置<span class="foot-update-dot hidden" id="footUpdateDot" aria-hidden="true"></span></button>
           </div>
         </div>
       </aside>
@@ -733,6 +755,200 @@
             </div>
           </div>
         </div>
+
+        <!-- VIEW 5: Settings & App Update Center (Inspired by Service Console) -->
+        <div class="pane-view view-stage hidden" id="settingsContent" aria-labelledby="settingsHeading">
+          <div class="pane-subhead glass-header">
+            <div class="detail-title-group">
+              <div class="detail-title-line">
+                <h2 id="settingsHeading">设置</h2>
+                <span class="segment-tag glass-chip tabular" id="settingsVersionChip">v0.1.0</span>
+              </div>
+              <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理数据源与系统偏好</p>
+            </div>
+            <div class="detail-controls">
+              <button type="button" class="btn btn-glass btn-sm" id="btnBackFromSettings">返回监测视图</button>
+            </div>
+          </div>
+
+          <div class="pane-scroll">
+            <div class="settings-container">
+              <!-- Section 1: App Update -->
+              <section class="settings-section" aria-labelledby="settingsUpdateHeading">
+                <div class="settings-sec-head">
+                  <h3 id="settingsUpdateHeading">应用更新</h3>
+                  <p>启动后自动检查 GitHub Releases 中的新版本，下载后校验 SHA-256 完整性并支持一键替换重启。</p>
+                </div>
+
+                <div class="settings-card glass-panel specular-surface">
+                  <div class="settings-update-body">
+                    <div class="settings-icon-box" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 3v9m0 0-3-3m3 3 3-3" />
+                        <path d="M4 13.5v1.7A1.8 1.8 0 0 0 5.8 17h8.4a1.8 1.8 0 0 0 1.8-1.8v-1.7" />
+                      </svg>
+                    </div>
+                    <div class="settings-update-main">
+                      <div class="settings-update-head">
+                        <div>
+                          <strong class="settings-card-title">小区租售比日度监测台 (HomeViewer)</strong>
+                          <span class="settings-card-sub" id="updCheckedAtText">尚未检查远端版本</span>
+                        </div>
+                        <span class="tag-pill tag-muted" id="updStateBadge" role="status" aria-live="polite">尚未检查</span>
+                      </div>
+
+                      <div class="settings-ver-grid glass-inset">
+                        <div>
+                          <span class="ver-k">当前版本</span>
+                          <strong class="ver-v tabular" id="updCurrentVer">v0.1.0</strong>
+                        </div>
+                        <div>
+                          <span class="ver-k">最新版本</span>
+                          <strong class="ver-v tabular" id="updLatestVer">—</strong>
+                        </div>
+                        <div>
+                          <span class="ver-k">当前运行平台</span>
+                          <strong class="ver-v tabular" id="updPlatform">—</strong>
+                        </div>
+                      </div>
+
+                      <div class="upd-progress-wrap hidden" id="updProgressWrap">
+                        <div class="upd-progress-head">
+                          <span>正在下载并校验更新包</span>
+                          <span class="tabular" id="updProgressText">0%</span>
+                        </div>
+                        <div class="upd-progress-track" role="progressbar" aria-label="更新下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updProgressBar">
+                          <div class="upd-progress-fill" id="updProgressFill" style="width: 0%"></div>
+                        </div>
+                      </div>
+
+                      <div class="upd-notes-box glass-inset hidden" id="updNotesBox"></div>
+                      <div class="upd-msg-box hidden" id="updMessageBox" role="status" aria-live="polite"></div>
+
+                      <div class="settings-update-actions">
+                        <button type="button" class="btn btn-glass btn-sm" id="btnCheckUpdate">
+                          <svg class="upd-spin-icon" id="updCheckIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 2.8v2.4h-2.4" />
+                          </svg>
+                          <span id="btnCheckUpdateText">检查更新</span>
+                        </button>
+                        <button type="button" class="btn btn-liquid-primary btn-sm hidden" id="btnDownloadUpdate">下载更新</button>
+                        <button type="button" class="btn btn-liquid-primary btn-sm hidden" id="btnInstallUpdate">安装并重启</button>
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnOpenReleasePage">查看发布页 ↗</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Section 2: Appearance -->
+              <section class="settings-section" aria-labelledby="settingsAppearanceHeading">
+                <div class="settings-sec-head">
+                  <h3 id="settingsAppearanceHeading">外观与主题</h3>
+                  <p>主题模式与配色方案保存在本机，重新打开应用后自动生效。</p>
+                </div>
+
+                <div class="settings-card glass-panel settings-radio-group" id="settingsThemeModeList" role="radiogroup" aria-label="主题偏好">
+                  <button type="button" class="settings-radio-row" role="radio" aria-checked="false" data-set-tmode="system">
+                    <span class="settings-icon-box" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2.8" y="3.5" width="14.4" height="10" rx="1.6" />
+                        <path d="M7 16.5h6M10 13.5v3" />
+                      </svg>
+                    </span>
+                    <span class="settings-row-copy">
+                      <strong>跟随系统</strong>
+                      <small>随 Windows / macOS 系统外观自动切换明暗主题</small>
+                    </span>
+                    <span class="settings-radio-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button type="button" class="settings-radio-row" role="radio" aria-checked="false" data-set-tmode="light">
+                    <span class="settings-icon-box" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="10" cy="10" r="3.4" />
+                        <path d="M10 2.6v1.6M10 15.8v1.6M2.6 10h1.6M15.8 10h1.6M4.8 4.8l1.2 1.2M14 14l1.2 1.2M15.2 4.8 14 6M6 14l-1.2 1.2" />
+                      </svg>
+                    </span>
+                    <span class="settings-row-copy">
+                      <strong>浅色</strong>
+                      <small>始终使用高通透液态玻璃明亮界面</small>
+                    </span>
+                    <span class="settings-radio-check" aria-hidden="true">✓</span>
+                  </button>
+                  <button type="button" class="settings-radio-row" role="radio" aria-checked="false" data-set-tmode="dark">
+                    <span class="settings-icon-box" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M16.2 12.1A6.4 6.4 0 0 1 7.9 3.8a6.5 6.5 0 1 0 8.3 8.3Z" />
+                      </svg>
+                    </span>
+                    <span class="settings-row-copy">
+                      <strong>深色</strong>
+                      <small>始终使用低亮度护眼暗色界面</small>
+                    </span>
+                    <span class="settings-radio-check" aria-hidden="true">✓</span>
+                  </button>
+                </div>
+
+                <div class="settings-palette-bar glass-panel" id="settingsPaletteBar">
+                  <div class="settings-palette-head">
+                    <span class="settings-palette-title">液态玻璃官方配色</span>
+                    <span class="settings-palette-resolved" id="settingsResolvedThemeText">当前实际使用：浅色主题</span>
+                  </div>
+                  <div class="settings-palette-chips" id="settingsPaletteChips" role="radiogroup" aria-label="选择主题配色"></div>
+                </div>
+              </section>
+
+              <!-- Section 3: Data & Workbench Configuration Hub -->
+              <section class="settings-section" aria-labelledby="settingsHubHeading">
+                <div class="settings-sec-head">
+                  <h3 id="settingsHubHeading">采集引擎与工作台</h3>
+                  <p>集中管理多数据源优先级、平台登录 Cookie、无感定时任务与桌面快捷方式。</p>
+                </div>
+
+                <div class="settings-card glass-panel settings-hub-list">
+                  <div class="settings-hub-row">
+                    <div class="settings-row-copy">
+                      <strong>数据源策略、Cookie 与实时探活</strong>
+                      <small id="setSrcSummary">默认核心双源优先（贝壳找房 + 幸福里为主，其余源补缺）</small>
+                    </div>
+                    <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenSources">配置数据源</button>
+                  </div>
+                  <div class="settings-hub-row">
+                    <div class="settings-row-copy">
+                      <strong>每日无感自动采集与运行日志</strong>
+                      <small id="setSchSummary">正在读取计划任务状态…</small>
+                    </div>
+                    <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenSchedule">管理定时任务</button>
+                  </div>
+                  <div class="settings-hub-row">
+                    <div class="settings-row-copy">
+                      <strong>桌面快捷方式与全局快捷键</strong>
+                      <small id="setDeskSummary">一键生成 Windows 开始菜单/桌面无黑框快捷入口</small>
+                    </div>
+                    <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenDesktop">快捷方式与快捷键</button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Section 4: About & Local Environment -->
+              <section class="settings-section" aria-labelledby="settingsAboutHeading">
+                <div class="settings-sec-head">
+                  <h3 id="settingsAboutHeading">本机环境与关于</h3>
+                  <p>所有采集数据、历史快照与配置均仅保存在您本机 SQLite 数据库中。</p>
+                </div>
+
+                <div class="settings-card glass-panel">
+                  <div class="settings-about-grid" id="settingsAboutGrid">
+                    <div><span class="ver-k">开源仓库</span><strong class="ver-v"><button type="button" class="text-link" id="btnOpenRepoLink">github.com/yzbf-lin/home-yield-monitor ↗</button></strong></div>
+                    <div><span class="ver-k">运行架构</span><strong class="ver-v" id="aboutRuntime">Tauri v2 · Rust + 原生 WebView</strong></div>
+                    <div class="about-full"><span class="ver-k">本地数据库</span><code class="about-path" id="aboutDbPath">—</code></div>
+                    <div class="about-full"><span class="ver-k">日志目录</span><code class="about-path" id="aboutLogDir">—</code></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -765,15 +981,15 @@
             <label class="field">
               <span>检索数据源</span>
               <select id="addSearchSource">
-                <option value="auto" selected>智能多源</option>
+                <option value="auto" selected>智能多源（贝壳/幸福里优先）</option>
                 <option value="all">全部源合并</option>
-                <option value="fang">房天下</option>
-                <option value="xingfuli">幸福里</option>
-                <option value="917fc">917房产网</option>
-                <option value="5i5j">我爱我家</option>
-                <option value="beike">贝壳找房 (公开/Cookie)</option>
-                <option value="anjuke">安居客移动</option>
-                <option value="wuba">58同城移动</option>
+                <option value="beike">贝壳找房 (核心 · 公开/Cookie)</option>
+                <option value="xingfuli">幸福里 (核心 · 零验证码)</option>
+                <option value="fang">房天下 (辅助)</option>
+                <option value="917fc">917房产网 (辅助)</option>
+                <option value="5i5j">我爱我家 (辅助)</option>
+                <option value="anjuke">安居客移动 (辅助)</option>
+                <option value="wuba">58同城移动 (辅助)</option>
               </select>
             </label>
             <label class="field field-grow">
@@ -845,14 +1061,15 @@
           <label class="field">
             <span>数据源策略（单盘覆盖）</span>
             <select id="fSourcePref">
-              <option value="">跟随全局设置（默认）</option>
-              <option value="auto_fallback">智能主备补缺</option>
-              <option value="multi_merge">多源融合校核</option>
-              <option value="fang">仅房天下 (Fang.com)</option>
+              <option value="">跟随全局设置（默认：贝壳+幸福里双核）</option>
+              <option value="core_first">核心双源优先（贝壳+幸福里为主，其余补缺）</option>
+              <option value="auto_fallback">按顺位主备补缺（单主源 + 备源）</option>
+              <option value="multi_merge">全源融合校核（全部就绪平台合并）</option>
+              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
               <option value="xingfuli">仅幸福里 (m.xflapp.com)</option>
+              <option value="fang">仅房天下 (Fang.com)</option>
               <option value="917fc">仅917房产网 (917fc)</option>
               <option value="5i5j">仅我爱我家 (5i5j)</option>
-              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
               <option value="anjuke">仅安居客移动 (m.anjuke.com)</option>
               <option value="wuba">仅58同城移动 (m.58.com)</option>
             </select>
@@ -1064,14 +1281,15 @@
           <label class="field">
             <span>数据源策略（单盘覆盖）</span>
             <select id="eSourcePref">
-              <option value="">跟随全局设置（默认）</option>
-              <option value="auto_fallback">智能主备补缺</option>
-              <option value="multi_merge">多源融合校核</option>
-              <option value="fang">仅房天下 (Fang.com)</option>
+              <option value="">跟随全局设置（默认：贝壳+幸福里双核）</option>
+              <option value="core_first">核心双源优先（贝壳+幸福里为主，其余补缺）</option>
+              <option value="auto_fallback">按顺位主备补缺（单主源 + 备源）</option>
+              <option value="multi_merge">全源融合校核（全部就绪平台合并）</option>
+              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
               <option value="xingfuli">仅幸福里 (m.xflapp.com)</option>
+              <option value="fang">仅房天下 (Fang.com)</option>
               <option value="917fc">仅917房产网 (917fc)</option>
               <option value="5i5j">仅我爱我家 (5i5j)</option>
-              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
               <option value="anjuke">仅安居客移动 (m.anjuke.com)</option>
               <option value="wuba">仅58同城移动 (m.58.com)</option>
             </select>
@@ -1175,6 +1393,7 @@
           <div class="kbd-item"><span>一键切换亮色 / 深色</span><span><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd></span></div>
           <div class="kbd-item"><span>添加新的监控小区</span><span><kbd>Ctrl</kbd> + <kbd>N</kbd></span></div>
           <div class="kbd-item"><span>重新加载最新数据</span><span><kbd>Alt</kbd> + <kbd>R</kbd></span></div>
+          <div class="kbd-item"><span>打开设置与版本更新</span><span><kbd>Ctrl</kbd> + <kbd>,</kbd></span></div>
           <div class="kbd-item"><span>打开本快捷键面板 / 关闭</span><span><kbd>?</kbd> / <kbd>Esc</kbd></span></div>
         </div>
       </div>
@@ -1197,68 +1416,75 @@
             <span class="panel-note">也可在单个小区「编辑参数」中指定专属源覆盖全局</span>
           </div>
           <div class="source-strategy-grid" id="sourceStrategyGrid" role="radiogroup" aria-label="全局数据源策略">
+            <button type="button" class="strategy-card is-featured" data-strategy="core_first">
+              <div class="strategy-head">
+                <span class="strategy-title">核心双源优先</span>
+                <span class="tag-pill tag-ok">默认推荐</span>
+              </div>
+              <p class="strategy-desc">以贝壳找房 + 幸福里为核心融合统计（未配贝壳 Cookie 自动先用幸福里）；仅样本不足阈值时由其余源补缺。</p>
+            </button>
             <button type="button" class="strategy-card" data-strategy="auto_fallback">
               <div class="strategy-head">
-                <span class="strategy-title">智能主备补缺</span>
-                <span class="tag-pill tag-ok">推荐</span>
+                <span class="strategy-title">顺位主备补缺</span>
+                <span class="tag-pill tag-muted">单主源</span>
               </div>
-              <p class="strategy-desc">按优先级先采主源；若售/租样本不足阈值或熔断，自动切换备源补全（未配 Cookie 的源自动跳过）。</p>
+              <p class="strategy-desc">严格按下方优先级先采第 1 就绪源；若售/租样本不足阈值或熔断，再依次切备源补全。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="multi_merge">
               <div class="strategy-head">
-                <span class="strategy-title">多源融合校核</span>
+                <span class="strategy-title">全源融合校核</span>
                 <span class="tag-pill tag-muted">跨源交叉</span>
               </div>
               <p class="strategy-desc">合并全部就绪平台房源并跨源去重，单盘基准页提供分源均价对照（7 源独立泳道串行）。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="fang">
+            <button type="button" class="strategy-card" data-strategy="beike">
               <div class="strategy-head">
-                <span class="strategy-title">单源 · 房天下</span>
-                <span class="source-badge src-fang">623城</span>
+                <span class="strategy-title">单源 · 贝壳找房</span>
+                <span class="source-badge src-beike">核心·需Cookie</span>
               </div>
-              <p class="strategy-desc">全国覆盖最广主力源，支持二手房、整租、小区基准价及区域热门榜单发现。</p>
+              <p class="strategy-desc">全国核心城市挂牌/基准直采，粘贴本机浏览器登录 Cookie 即可解锁（公开体量无需登录）。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="xingfuli">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 幸福里</span>
-                <span class="source-badge src-xingfuli">零验证码</span>
+                <span class="source-badge src-xingfuli">核心·零验证码</span>
               </div>
               <p class="strategy-desc">字节旗下房产平台（m.xflapp.com），纯 JSON 接口全国直连，精准拉取售/租/基准均价。</p>
+            </button>
+            <button type="button" class="strategy-card" data-strategy="fang">
+              <div class="strategy-head">
+                <span class="strategy-title">单源 · 房天下</span>
+                <span class="source-badge src-fang">辅助·623城</span>
+              </div>
+              <p class="strategy-desc">全国覆盖最广辅助补充源，支持二手房、整租、小区基准价及区域热门榜单发现。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="917fc">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 917房产网</span>
-                <span class="source-badge src-917fc">252城</span>
+                <span class="source-badge src-917fc">辅助·252城</span>
               </div>
               <p class="strategy-desc">零验证码直连，海西/福州/厦门/泉州等极强（含麦田与个人房东挂牌），售租基准全支持。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="5i5j">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 我爱我家</span>
-                <span class="source-badge src-5i5j">10核心城</span>
+                <span class="source-badge src-5i5j">辅助·10城</span>
               </div>
               <p class="strategy-desc">直营经纪+相寓高真房源，覆盖京沪杭宁苏津太锡昌常 10 城，零验证码高速直连。</p>
-            </button>
-            <button type="button" class="strategy-card" data-strategy="beike">
-              <div class="strategy-head">
-                <span class="strategy-title">单源 · 贝壳找房</span>
-                <span class="source-badge src-beike">需Cookie</span>
-              </div>
-              <p class="strategy-desc">全国核心城市挂牌/基准直采，粘贴本机浏览器登录 Cookie 即可解锁（公开体量无需登录）。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="anjuke">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 安居客移动</span>
-                <span class="source-badge src-anjuke">售/租/基准</span>
+                <span class="source-badge src-anjuke">辅助·售/租</span>
               </div>
-              <p class="strategy-desc">全国 623 城移动端二手房/整租/基准补充源，与 58 共享 3.8s+ 礼貌间隔与批量限额。</p>
+              <p class="strategy-desc">全国 623 城移动端二手房/整租/基准辅助源，与 58 共享 3.8s+ 礼貌间隔与批量限额。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="wuba">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 58同城移动</span>
-                <span class="source-badge src-wuba">替补源</span>
+                <span class="source-badge src-wuba">辅助·替补</span>
               </div>
-              <p class="strategy-desc">全国 623 城二手房与整租替补补充源，与安居客串行共享 58 集团礼貌限流锁。</p>
+              <p class="strategy-desc">全国 623 城二手房与整租替补辅助源，与安居客串行共享 58 集团礼貌限流锁。</p>
             </button>
           </div>
         </div>
@@ -1363,6 +1589,28 @@
           <p class="source-compliance-note">
             合规声明：所有内置数据源均严格限定在公开可访问页面/接口或用户主动提供的本机登录态，内置单站串行礼貌限速与自动熔断机制，遇到验证码或登录失效立即停止而不绕过。
           </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Install Update & Restart -->
+  <div class="modal-backdrop hidden" id="installUpdateModal" role="dialog" aria-modal="true" aria-labelledby="installUpdateTitle">
+    <div class="modal glass-modal">
+      <div class="modal-head">
+        <h2 id="installUpdateTitle">安装新版本并重启？</h2>
+        <button type="button" class="icon-close" data-close-modal="installUpdateModal" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="confirm-desc" id="installUpdateDesc">
+          安装会短暂关闭当前窗口，使用已校验通过的新版程序替换当前可执行文件并自动重新打开。您的本地 SQLite 数据库、Cookie 配置与监控清单将完整保留。
+        </p>
+        <div class="modal-foot" style="margin-top: 16px;">
+          <span></span>
+          <div class="modal-foot-btns">
+            <button type="button" class="btn btn-ghost" data-close-modal="installUpdateModal">暂不安装</button>
+            <button type="button" class="btn btn-liquid-primary" id="btnConfirmInstallUpdate">确认安装并重启</button>
+          </div>
         </div>
       </div>
     </div>

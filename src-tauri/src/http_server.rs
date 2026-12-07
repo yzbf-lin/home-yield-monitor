@@ -8,6 +8,7 @@ use crate::service::{AddCommunityInput, BatchAddItem, HomeViewerService, SyncCoo
 use crate::shortcuts::{
     get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
 };
+use crate::update::UpdateManager;
 use anyhow::Result;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -119,6 +120,7 @@ pub fn run_http_server(
     let bind_port = port.unwrap_or(DEFAULT_PORT);
     service.ensure_default_watchlist()?;
     let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
+    let updater = UpdateManager::new(service.paths.clone());
 
     if auto_catchup && service.needs_today_sync().unwrap_or(false) {
         coordinator.start_async(None, false, "web_startup");
@@ -138,12 +140,13 @@ pub fn run_http_server(
     for mut req in server.incoming_requests() {
         let svc = Arc::clone(&service);
         let coord = Arc::clone(&coordinator);
+        let upd = Arc::clone(&updater);
         let p = paths.clone();
         let h = bind_host.clone();
         std::thread::spawn(move || {
             let method = req.method().as_str().to_string();
             let raw_url = req.url().to_string();
-            let resp = handle_request(&mut req, &svc, &coord, &p, &h, bind_port);
+            let resp = handle_request(&mut req, &svc, &coord, &upd, &p, &h, bind_port);
             let status = resp.status_code().0;
             if raw_url.starts_with("/api/") && (method != "GET" || status >= 400) {
                 println!("[home-viewer] {method} {raw_url} -> {status}");
@@ -190,6 +193,7 @@ fn handle_request(
     req: &mut Request,
     service: &HomeViewerService,
     coordinator: &SyncCoordinator,
+    updater: &UpdateManager,
     paths: &AppPaths,
     host: &str,
     port: u16,
@@ -215,6 +219,9 @@ fn handle_request(
             }
             if path == "/api/desktop/status" {
                 return json_response(200, &get_desktop_status(paths));
+            }
+            if path == "/api/app/update" {
+                return json_response(200, &json!(updater.status()));
             }
             if path == "/api/overview" {
                 let days = qs
@@ -505,6 +512,34 @@ fn handle_request(
                 return match service.probe_sources(city, keyword) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
+                };
+            }
+            if path == "/api/app/update/check" {
+                return match updater.check() {
+                    Ok(st) => json_response(200, &json!(st)),
+                    Err(e) => json_response(502, &json!({"error": e.to_string(), "status": updater.status()})),
+                };
+            }
+            if path == "/api/app/update/download" {
+                return match updater.download() {
+                    Ok(st) => json_response(200, &json!(st)),
+                    Err(e) => json_response(409, &json!({"error": e.to_string(), "status": updater.status()})),
+                };
+            }
+            if path == "/api/app/update/install" {
+                return match updater.install() {
+                    Ok(st) => {
+                        let need_exit = st.restart_required;
+                        let resp = json_response(200, &json!(st));
+                        if need_exit {
+                            std::thread::spawn(|| {
+                                std::thread::sleep(std::time::Duration::from_millis(350));
+                                std::process::exit(0);
+                            });
+                        }
+                        resp
+                    }
+                    Err(e) => json_response(409, &json!({"error": e.to_string(), "status": updater.status()})),
                 };
             }
             if path == "/api/history/sync" {

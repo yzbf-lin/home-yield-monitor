@@ -43,7 +43,7 @@ impl CityInfo {
 
     pub fn supported_sources(&self) -> Vec<&'static str> {
         let mut out = Vec::with_capacity(7);
-        for id in ["fang", "xingfuli", "917fc", "5i5j", "beike", "anjuke", "wuba"] {
+        for id in ["beike", "xingfuli", "fang", "917fc", "5i5j", "anjuke", "wuba"] {
             if self.supports_source(id) {
                 out.push(id);
             }

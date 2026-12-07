@@ -5,7 +5,8 @@
     selectedDistrict: "ALL",
     sidebarSort: "default",
     lbSort: "gross_desc",
-    viewMode: "overview", // "overview" | "districts" | "leaderboard" | "detail"
+    viewMode: "overview", // "overview" | "districts" | "leaderboard" | "detail" | "settings"
+    previousViewMode: "overview",
     macroTab: "yield_trend", // "yield_trend" | "district_trend" | "price_trend"
     detailTab: "trend", // "trend" | "netlab" | "audit"
     initializedView: false,
@@ -27,6 +28,10 @@
     sourceDraft: null,
     sourceCatalog: [],
     sourceAlerts: [],
+    updateStatus: null,
+    updateOperation: null, // null | "checking" | "downloading" | "installing"
+    updatePollTimer: null,
+    updateAutoTimer: null,
   };
 
   const THEME_PALETTES = [
@@ -134,13 +139,14 @@
   };
 
   const STRATEGY_LABELS = {
-    auto_fallback: "智能主备",
-    multi_merge: "多源融合",
-    fang: "房天下",
+    core_first: "双核优先",
+    auto_fallback: "顺位主备",
+    multi_merge: "全源融合",
+    beike: "贝壳找房",
     xingfuli: "幸福里",
+    fang: "房天下",
     "917fc": "917房产网",
     "5i5j": "我爱我家",
-    beike: "贝壳找房",
     anjuke: "安居客",
     wuba: "58同城",
   };
@@ -278,6 +284,9 @@
       if (path === "/api/desktop/status") {
         return invoke("cmd_get_desktop_status");
       }
+      if (path === "/api/app/update") {
+        return invoke("get_app_update_status");
+      }
     } else if (method === "POST") {
       if (path === "/api/communities") {
         return invoke("add_community", { payload: body });
@@ -322,6 +331,15 @@
       }
       if (path === "/api/desktop/shortcut") {
         return invoke("manage_desktop_shortcut", { payload: body });
+      }
+      if (path === "/api/app/update/check") {
+        return invoke("check_app_update");
+      }
+      if (path === "/api/app/update/download") {
+        return invoke("download_app_update");
+      }
+      if (path === "/api/app/update/install") {
+        return invoke("install_app_update");
       }
     } else if (method === "PATCH") {
       const m = path.match(/^\/api\/communities\/(\d+)$/);
@@ -553,6 +571,7 @@
     });
     updateSegmentedGlider("themeModeTabs");
     renderPaletteGrid();
+    syncSettingsAppearanceUI();
 
     if (opts.notify) {
       showToast(`已切换：${pal.name} · ${resolved === "dark" ? "深色" : "亮色"}（${pal.source}）`);
@@ -660,10 +679,40 @@
   }
 
   function anyModalOpen() {
-    return ["addModal", "editModal", "scheduleModal", "desktopModal", "sourceModal"].some((id) => {
+    return [
+      "addModal",
+      "editModal",
+      "scheduleModal",
+      "desktopModal",
+      "sourceModal",
+      "installUpdateModal",
+    ].some((id) => {
       const el = $(id);
       return el && !el.classList.contains("hidden");
     });
+  }
+
+  function openExternalUrl(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    const invoke = getTauriInvoke();
+    if (invoke) {
+      invoke("open_external_url", { url }).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB"];
+    let idx = 0;
+    let val = n;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
   }
 
   function switchAddModalTab(tabName) {
@@ -843,6 +892,9 @@
     } else {
       $("lastRunSummary").textContent = "尚未执行采集";
     }
+    if (state.viewMode === "settings") {
+      renderSettingsHubSummaries();
+    }
   }
 
   function updateTopbarSourcePill(cfg, sources, telemetry) {
@@ -851,13 +903,14 @@
     const btnSrc = $("btnOpenSources");
     if (!cfg || !srcDot || !srcTxt) return;
 
-    const st = cfg.strategy || "auto_fallback";
+    const st = cfg.strategy || "core_first";
     const enabledSet = new Set(cfg.enabled_sources || []);
     const bySrc = (telemetry && telemetry.by_source) || {};
     const openIds = [];
     const degradedIds = [];
     const expiredCookieIds = [];
     let readyCount = 0;
+    let beikeReady = false;
     for (const sid of enabledSet) {
       const te = bySrc[sid];
       const sObj = (sources || []).find((x) => x.id === sid);
@@ -870,6 +923,7 @@
         }
       } else {
         readyCount += 1;
+        if (sid === "beike") beikeReady = true;
       }
     }
 
@@ -882,6 +936,8 @@
       srcTxt.textContent = `${label}·需Cookie`;
     } else if (degradedIds.length > 0) {
       srcTxt.textContent = `${label}·降级`;
+    } else if (st === "core_first") {
+      srcTxt.textContent = beikeReady ? "贝壳+幸福里" : "双核·幸福里为主";
     } else {
       srcTxt.textContent =
         st === "auto_fallback" || st === "multi_merge" ? `${label}·${readyCount}源就绪` : `源:${label}`;
@@ -1931,6 +1987,16 @@
   }
 
   function switchWorkspaceView(viewName, animate = true) {
+    if (viewName === "settings") {
+      if (state.viewMode !== "settings") {
+        state.previousViewMode = state.viewMode || "overview";
+      }
+      state.viewMode = "settings";
+      renderSidebar();
+      applyViewMode(animate);
+      refreshAppUpdateStatus(true);
+      return;
+    }
     if (viewName === "detail") {
       if (!state.selectedId && state.overview && state.overview.items.length) {
         selectCommunity(state.overview.items[0].community.id);
@@ -1954,14 +2020,27 @@
       btn.setAttribute("aria-selected", String(active));
     });
 
+    const btnSettings = $("btnOpenSettings");
+    if (btnSettings) {
+      const isSet = mode === "settings";
+      btnSettings.classList.toggle("active", isSet);
+      btnSettings.setAttribute("aria-pressed", String(isSet));
+    }
+
     $("overviewContent").classList.toggle("hidden", mode !== "overview");
     $("districtsContent").classList.toggle("hidden", mode !== "districts");
     $("leaderboardContent").classList.toggle("hidden", mode !== "leaderboard");
+    if ($("settingsContent")) $("settingsContent").classList.toggle("hidden", mode !== "settings");
 
     if (mode === "detail") {
       renderDetailHeaderAndMetrics();
       applyDetailSubTab(state.detailTab);
       if (animate) retriggerReveal($("detailContent"));
+    } else if (mode === "settings") {
+      $("emptyState").classList.add("hidden");
+      $("detailContent").classList.add("hidden");
+      renderSettingsView();
+      if (animate && $("settingsContent")) retriggerReveal($("settingsContent"));
     } else {
       $("emptyState").classList.add("hidden");
       $("detailContent").classList.add("hidden");
@@ -3180,7 +3259,7 @@
     const box = $("sourceListBox");
     if (!box) return;
 
-    const prio = draft.priority || ["fang", "xingfuli", "917fc", "5i5j", "beike", "anjuke", "wuba"];
+    const prio = draft.priority || ["beike", "xingfuli", "fang", "917fc", "5i5j", "anjuke", "wuba"];
     const enabledSet = new Set(draft.enabled_sources || []);
 
     box.innerHTML = prio
@@ -3188,6 +3267,7 @@
         const meta = catalogById.get(id) || {
           id,
           name: SOURCE_LABELS[id] || id,
+          tier: id === "beike" || id === "xingfuli" ? "core" : "supplement",
           channels: [],
           city_count: 0,
           health: "ready",
@@ -3197,6 +3277,10 @@
           cookie_required: false,
           cookie_configured: false,
         };
+        const isCore = meta.tier === "core" || id === "beike" || id === "xingfuli";
+        const tierPill = isCore
+          ? '<span class="source-tier-pill is-core">核心源</span>'
+          : '<span class="source-tier-pill is-sup">辅助源</span>';
         const isEnabled = enabledSet.has(id);
         const t = meta.telemetry || {};
         const remSecs = Number(t.cooldown_remaining_secs || 0);
@@ -3247,6 +3331,7 @@
           <div class="source-row-main">
             <div class="source-row-top">
               <strong>${escapeHtml(meta.name)}</strong>
+              ${tierPill}
               ${renderSourceBadge(id)}
               <span class="source-city-cnt tabular">${meta.city_count || 0} 城</span>
               ${healthBadge}
@@ -3498,11 +3583,333 @@
       fang: "https://m.fang.com/",
     };
     const url = (meta && meta.login_url) || fallbackUrls[sid] || "https://fz.ke.com/";
-    const invoke = getTauriInvoke();
-    if (invoke) {
-      invoke("open_external_url", { url }).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
+    openExternalUrl(url);
+  }
+
+  /* ========================================================================
+     Settings View & GitHub Releases Version Updater (Service Console Style)
+     ======================================================================== */
+
+  const UPDATE_STATE_LABELS = {
+    idle: "尚未检查",
+    checking: "正在检查",
+    up_to_date: "已是最新版",
+    available: "发现新版本",
+    unsupported: "需要手动更新",
+    downloading: "正在下载",
+    downloaded: "等待安装",
+    installing: "正在安装",
+    restarting: "即将重启",
+    error: "更新失败",
+  };
+
+  function isUpdateAvailableState(st) {
+    if (!st) return false;
+    const hasNew = Boolean(st.latest_version && st.latest_version !== st.current_version);
+    return (
+      ["available", "unsupported", "downloading", "downloaded", "installing", "restarting"].includes(
+        st.state
+      ) ||
+      (st.state === "error" && hasNew)
+    );
+  }
+
+  function updateSettingsIndicators() {
+    const showDot = isUpdateAvailableState(state.updateStatus);
+    if ($("settingsUpdateDot")) $("settingsUpdateDot").classList.toggle("hidden", !showDot);
+    if ($("footUpdateDot")) $("footUpdateDot").classList.toggle("hidden", !showDot);
+    const btn = $("btnOpenSettings");
+    if (btn) {
+      const latest = state.updateStatus && state.updateStatus.latest_version;
+      btn.title = showDot && latest
+        ? `设置 · 发现新版本 v${latest} (Ctrl+,)`
+        : "设置与版本检查更新 (Ctrl+,)";
+    }
+  }
+
+  function syncSettingsAppearanceUI() {
+    const mode = state.themeMode || "light";
+    const resolved = resolveThemeMode(mode);
+    document.querySelectorAll("#settingsThemeModeList .settings-radio-row").forEach((row) => {
+      const active = row.dataset.setTmode === mode;
+      row.classList.toggle("is-selected", active);
+      row.setAttribute("aria-checked", String(active));
+    });
+    if ($("settingsResolvedThemeText")) {
+      const pal = getPaletteDef(state.themePalette);
+      $("settingsResolvedThemeText").textContent = `当前实际使用：${resolved === "dark" ? "深色主题" : "浅色主题"} · ${pal.name}`;
+    }
+    const chipsBox = $("settingsPaletteChips");
+    if (chipsBox) {
+      chipsBox.innerHTML = THEME_PALETTES.map((p) => {
+        const sw = resolved === "dark" ? p.darkSwatches : p.lightSwatches;
+        const active = p.id === state.themePalette;
+        return `<button type="button" class="settings-pal-chip ${active ? "is-selected" : ""}" role="radio" aria-checked="${active}" data-set-pal="${p.id}">
+          <span class="pal-dots" aria-hidden="true"><i style="background:${sw[0]}"></i><i style="background:${sw[1]}"></i></span>
+          <span>${escapeHtml(p.short)}</span>
+        </button>`;
+      }).join("");
+      chipsBox.querySelectorAll("[data-set-pal]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          applyTheme(state.themeMode, btn.dataset.setPal, { animate: true, notify: true });
+        });
+      });
+    }
+  }
+
+  function renderSettingsHubSummaries() {
+    const ov = state.overview;
+    if ($("setSrcSummary") && ov && ov.source_status && ov.source_status.config) {
+      const cfg = ov.source_status.config;
+      const stLabel = STRATEGY_LABELS[cfg.strategy] || cfg.strategy;
+      const prioTxt = (cfg.priority || []).slice(0, 3).map((id) => SOURCE_LABELS[id] || id).join(" → ");
+      const bk = (ov.source_status.sources || []).find((x) => x.id === "beike");
+      const ckTxt = bk && bk.cookie_configured ? "贝壳 Cookie 已配置" : "贝壳 Cookie 未配置（已自动先用幸福里）";
+      $("setSrcSummary").textContent = `当前策略：${stLabel} · 优先 ${prioTxt} · ${ckTxt}`;
+    }
+    if ($("setSchSummary") && ov && ov.schedule) {
+      const sch = ov.schedule;
+      $("setSchSummary").textContent =
+        sch.installed && sch.state !== "Disabled"
+          ? `每日 ${sch.schedule_time || "09:30"} 无感自动采集已启用（上次：${sch.last_run_time || "—"}）`
+          : "尚未安装 Windows 每日定时计划任务（点击一键启用）";
+    }
+  }
+
+  function renderAppUpdateCard() {
+    updateSettingsIndicators();
+    const st = state.updateStatus;
+    const op = state.updateOperation;
+    const curVer = (st && st.current_version) || "0.1.0";
+    const updState = (st && st.state) || "idle";
+    const hasNew = Boolean(st && st.latest_version && st.latest_version !== st.current_version);
+    const available = isUpdateAvailableState(st);
+    const backendBusy = ["checking", "downloading", "installing", "restarting"].includes(updState);
+    const busy = op !== null || backendBusy;
+    const showProgress = updState === "downloading" || op === "downloading";
+    const installReady = updState === "downloaded" || (updState === "error" && Boolean(st && st.downloaded));
+    const canDownload = Boolean(
+      st &&
+        st.can_install &&
+        (updState === "available" ||
+          (updState === "error" && hasNew && st.platform_supported && !st.downloaded))
+    );
+    const canInstall = Boolean(st && st.can_install && installReady);
+
+    if ($("settingsVersionChip")) $("settingsVersionChip").textContent = `v${curVer}`;
+    if ($("updCurrentVer")) $("updCurrentVer").textContent = `v${curVer}`;
+    if ($("updLatestVer")) {
+      $("updLatestVer").textContent = st && st.latest_version ? `v${st.latest_version}` : "—";
+    }
+    if ($("updPlatform")) {
+      $("updPlatform").textContent = (st && st.platform) || "windows-x64";
+    }
+    if ($("updCheckedAtText")) {
+      $("updCheckedAtText").textContent =
+        st && st.checked_at
+          ? `最近检查：${String(st.checked_at).replace("T", " ").slice(0, 19)}${st.asset_name ? " · " + st.asset_name : ""}`
+          : "启动后将自动检查 GitHub Releases 最新版本";
+    }
+
+    const badge = $("updStateBadge");
+    if (badge) {
+      badge.textContent = UPDATE_STATE_LABELS[updState] || updState;
+      badge.className =
+        updState === "error"
+          ? "tag-pill tag-warn"
+          : available
+          ? "tag-pill tag-warn"
+          : updState === "up_to_date"
+          ? "tag-pill tag-ok"
+          : "tag-pill tag-muted";
+    }
+
+    const progWrap = $("updProgressWrap");
+    if (progWrap) {
+      progWrap.classList.toggle("hidden", !showProgress);
+      if (showProgress) {
+        let pct = 0;
+        if (st && st.total_bytes && st.total_bytes > 0) {
+          pct = Math.min(100, Math.max(0, (st.downloaded_bytes / st.total_bytes) * 100));
+        } else if (st && st.download_progress != null) {
+          pct = Math.min(100, Math.max(0, Number(st.download_progress)));
+        }
+        const dlTxt = formatBytes((st && st.downloaded_bytes) || 0);
+        const totTxt = st && st.total_bytes ? ` / ${formatBytes(st.total_bytes)}` : "";
+        if ($("updProgressText")) $("updProgressText").textContent = `${dlTxt}${totTxt} · ${Math.round(pct)}%`;
+        if ($("updProgressFill")) $("updProgressFill").style.width = `${pct.toFixed(1)}%`;
+        if ($("updProgressBar")) $("updProgressBar").setAttribute("aria-valuenow", String(Math.round(pct)));
+      }
+    }
+
+    const notesBox = $("updNotesBox");
+    if (notesBox) {
+      if (st && st.notes && available) {
+        notesBox.textContent = st.notes.slice(0, 900);
+        notesBox.classList.remove("hidden");
+      } else {
+        notesBox.classList.add("hidden");
+      }
+    }
+
+    const msgBox = $("updMessageBox");
+    if (msgBox) {
+      if (st && st.error) {
+        msgBox.className = "upd-msg-box is-err";
+        msgBox.textContent = st.error;
+      } else if (st && st.reason) {
+        msgBox.className = "upd-msg-box";
+        msgBox.textContent = st.reason;
+      } else {
+        msgBox.className = "upd-msg-box hidden";
+        msgBox.textContent = "";
+      }
+    }
+
+    const checkBtn = $("btnCheckUpdate");
+    const checkIcon = $("updCheckIcon");
+    const checkTxt = $("btnCheckUpdateText");
+    if (checkBtn) checkBtn.disabled = busy;
+    if (checkIcon) checkIcon.classList.toggle("is-spinning", op === "checking" || updState === "checking");
+    if (checkTxt) checkTxt.textContent = op === "checking" || updState === "checking" ? "检查中…" : "检查更新";
+
+    const dlBtn = $("btnDownloadUpdate");
+    if (dlBtn) {
+      dlBtn.classList.toggle("hidden", !canDownload);
+      dlBtn.disabled = busy;
+      dlBtn.textContent = updState === "error" ? "重试下载" : "下载更新";
+    }
+
+    const instBtn = $("btnInstallUpdate");
+    if (instBtn) {
+      instBtn.classList.toggle("hidden", !canInstall);
+      instBtn.disabled = busy;
+      instBtn.textContent = updState === "error" ? "重试安装" : "安装并重启";
+    }
+
+    const relBtn = $("btnOpenReleasePage");
+    if (relBtn) {
+      relBtn.textContent = available && !(st && st.can_install) ? "打开 Release 下载页 ↗" : "查看发布页 ↗";
+    }
+
+    // Populate About paths from app_info
+    const info = (st && st.app_info) || {};
+    if ($("aboutDbPath") && info.db_path) $("aboutDbPath").textContent = info.db_path;
+    if ($("aboutLogDir") && info.log_dir) $("aboutLogDir").textContent = info.log_dir;
+    if ($("aboutRuntime")) {
+      $("aboutRuntime").textContent = isTauriApp()
+        ? `Tauri v2 原生桌面 · Rust (${(st && st.platform) || "windows-x64"})`
+        : `Rust 内置 HTTP 预览 · Web 模式 (${(st && st.platform) || "windows-x64"})`;
+    }
+  }
+
+  function renderSettingsView() {
+    syncSettingsAppearanceUI();
+    renderSettingsHubSummaries();
+    renderAppUpdateCard();
+  }
+
+  function stopUpdatePolling() {
+    if (state.updatePollTimer) {
+      clearInterval(state.updatePollTimer);
+      state.updatePollTimer = null;
+    }
+  }
+
+  function startUpdatePolling() {
+    stopUpdatePolling();
+    state.updatePollTimer = setInterval(() => {
+      refreshAppUpdateStatus(true);
+    }, 300);
+  }
+
+  async function refreshAppUpdateStatus(silent = true) {
+    try {
+      const st = await api("/api/app/update");
+      state.updateStatus = st;
+      renderAppUpdateCard();
+      return st;
+    } catch (err) {
+      if (!silent) showToast(`读取更新状态失败：${err.message}`);
+      return null;
+    }
+  }
+
+  async function handleCheckAppUpdate(silent = false) {
+    if (state.updateOperation) return null;
+    state.updateOperation = "checking";
+    if (state.updateStatus) {
+      state.updateStatus = { ...state.updateStatus, state: "checking", error: null };
+    }
+    renderAppUpdateCard();
+    try {
+      const st = await api("/api/app/update/check", { method: "POST", body: "{}" });
+      state.updateStatus = st;
+      renderAppUpdateCard();
+      if (!silent) {
+        if (st.state === "available" || st.state === "unsupported") {
+          showToast(`发现新版本 v${st.latest_version}`);
+        } else if (st.state === "up_to_date") {
+          showToast(`当前 v${st.current_version} 已是最新版`);
+        }
+      }
+      return st;
+    } catch (err) {
+      await refreshAppUpdateStatus(true);
+      if (!silent) showToast(`检查更新失败：${err.message}`);
+      return null;
+    } finally {
+      state.updateOperation = null;
+      renderAppUpdateCard();
+    }
+  }
+
+  async function handleDownloadAppUpdate() {
+    if (state.updateOperation) return;
+    state.updateOperation = "downloading";
+    if (state.updateStatus) {
+      state.updateStatus = {
+        ...state.updateStatus,
+        state: "downloading",
+        error: null,
+        downloaded_bytes: 0,
+        download_progress: 0,
+      };
+    }
+    renderAppUpdateCard();
+    startUpdatePolling();
+    try {
+      const st = await api("/api/app/update/download", { method: "POST", body: "{}" });
+      state.updateStatus = st;
+      showToast(st.sha256_verified ? "更新包已下载且 SHA-256 校验通过" : "更新包已下载完成");
+    } catch (err) {
+      await refreshAppUpdateStatus(true);
+      showToast(`下载更新失败：${err.message}`);
+    } finally {
+      stopUpdatePolling();
+      state.updateOperation = null;
+      renderAppUpdateCard();
+    }
+  }
+
+  async function handleInstallAppUpdate() {
+    if (state.updateOperation) return;
+    closeModal("installUpdateModal");
+    state.updateOperation = "installing";
+    if (state.updateStatus) {
+      state.updateStatus = { ...state.updateStatus, state: "installing", error: null };
+    }
+    renderAppUpdateCard();
+    try {
+      const st = await api("/api/app/update/install", { method: "POST", body: "{}" });
+      state.updateStatus = st;
+      showToast("正在应用更新并重启应用…");
+    } catch (err) {
+      await refreshAppUpdateStatus(true);
+      showToast(`安装更新失败：${err.message}`);
+    } finally {
+      state.updateOperation = null;
+      renderAppUpdateCard();
     }
   }
 
@@ -3519,25 +3926,25 @@
       state.sourceCatalog = st.sources || [];
       state.sourceAlerts = st.alerts || (st.telemetry && st.telemetry.alerts) || [];
       state.sourceDraft = {
-        strategy: (st.config && st.config.strategy) || "auto_fallback",
+        strategy: (st.config && st.config.strategy) || "core_first",
         priority: (
           (st.config && st.config.priority) || [
-            "fang",
+            "beike",
             "xingfuli",
+            "fang",
             "917fc",
             "5i5j",
-            "beike",
             "anjuke",
             "wuba",
           ]
         ).slice(),
         enabled_sources: (
           (st.config && st.config.enabled_sources) || [
-            "fang",
+            "beike",
             "xingfuli",
+            "fang",
             "917fc",
             "5i5j",
-            "beike",
             "anjuke",
             "wuba",
           ]
@@ -4068,6 +4475,59 @@
     $("btnOpenScheduleFoot").addEventListener("click", openScheduleModal);
     $("btnOpenDesktopModal").addEventListener("click", openDesktopModal);
 
+    const openSettingsToggle = () => {
+      if (state.viewMode === "settings") {
+        switchWorkspaceView(state.previousViewMode || "overview", true);
+      } else {
+        switchWorkspaceView("settings", true);
+      }
+    };
+    if ($("btnOpenSettings")) $("btnOpenSettings").addEventListener("click", openSettingsToggle);
+    if ($("btnOpenSettingsFoot")) $("btnOpenSettingsFoot").addEventListener("click", () => switchWorkspaceView("settings", true));
+    if ($("btnBackFromSettings")) {
+      $("btnBackFromSettings").addEventListener("click", () => {
+        switchWorkspaceView(state.previousViewMode || "overview", true);
+      });
+    }
+    if ($("settingsThemeModeList")) {
+      $("settingsThemeModeList").querySelectorAll("[data-set-tmode]").forEach((row) => {
+        row.addEventListener("click", () => {
+          applyTheme(row.dataset.setTmode, state.themePalette, { animate: true, notify: true });
+        });
+      });
+    }
+    if ($("btnCheckUpdate")) $("btnCheckUpdate").addEventListener("click", () => handleCheckAppUpdate(false));
+    if ($("btnDownloadUpdate")) $("btnDownloadUpdate").addEventListener("click", handleDownloadAppUpdate);
+    if ($("btnInstallUpdate")) {
+      $("btnInstallUpdate").addEventListener("click", () => {
+        const ver = (state.updateStatus && state.updateStatus.latest_version) || "新版本";
+        if ($("installUpdateTitle")) $("installUpdateTitle").textContent = `安装 v${ver} 并重启？`;
+        openModal("installUpdateModal");
+      });
+    }
+    if ($("btnConfirmInstallUpdate")) {
+      $("btnConfirmInstallUpdate").addEventListener("click", handleInstallAppUpdate);
+    }
+    if ($("btnOpenReleasePage")) {
+      $("btnOpenReleasePage").addEventListener("click", () => {
+        const url =
+          (state.updateStatus && state.updateStatus.release_url) ||
+          "https://github.com/yzbf-lin/home-yield-monitor/releases";
+        openExternalUrl(url);
+      });
+    }
+    if ($("btnOpenRepoLink")) {
+      $("btnOpenRepoLink").addEventListener("click", () => {
+        const url =
+          (state.updateStatus && state.updateStatus.app_info && state.updateStatus.app_info.repo_url) ||
+          "https://github.com/yzbf-lin/home-yield-monitor";
+        openExternalUrl(url);
+      });
+    }
+    if ($("btnSettingsOpenSources")) $("btnSettingsOpenSources").addEventListener("click", openSourceModal);
+    if ($("btnSettingsOpenSchedule")) $("btnSettingsOpenSchedule").addEventListener("click", openScheduleModal);
+    if ($("btnSettingsOpenDesktop")) $("btnSettingsOpenDesktop").addEventListener("click", openDesktopModal);
+
     $("btnInstallStartMenu").addEventListener("click", () =>
       mutateDesktopShortcut(
         { action: "install", workspace: true, start_menu: true, desktop: false },
@@ -4200,7 +4660,14 @@
       if (ev.key === "Escape") {
         closeDesktopMenus();
         setThemePopoverOpen(false);
-        ["addModal", "editModal", "scheduleModal", "desktopModal", "sourceModal"].forEach((id) => closeModal(id));
+        [
+          "addModal",
+          "editModal",
+          "scheduleModal",
+          "desktopModal",
+          "sourceModal",
+          "installUpdateModal",
+        ].forEach((id) => closeModal(id));
         return;
       }
 
@@ -4249,6 +4716,11 @@
         if (!ev.shiftKey && keyLower === "n" && !anyModalOpen()) {
           ev.preventDefault();
           openAddModal();
+          return;
+        }
+        if (!ev.shiftKey && ev.key === "," && !anyModalOpen()) {
+          ev.preventDefault();
+          switchWorkspaceView("settings", true);
           return;
         }
       }
@@ -4361,6 +4833,11 @@
       return;
     }
     const scope = state.selectedDistrict === "ALL" ? "全城" : state.selectedDistrict;
+    if (state.viewMode === "settings") {
+      const ver = (state.updateStatus && state.updateStatus.current_version) || "0.1.0";
+      pill.textContent = `设置与版本更新 · v${ver}`;
+      return;
+    }
     if (state.viewMode === "detail") {
       const item = getSelectedItem();
       if (item) {
@@ -4461,6 +4938,9 @@
         break;
       case "open-sources":
         openSourceModal();
+        break;
+      case "open-settings":
+        switchWorkspaceView("settings", true);
         break;
       case "open-schedule":
         openScheduleModal();
@@ -4626,6 +5106,10 @@
     initTheme();
     initDesktopTitlebar();
     bindEvents();
+    refreshAppUpdateStatus(true);
+    state.updateAutoTimer = setTimeout(() => {
+      handleCheckAppUpdate(true);
+    }, 2500);
     try {
       await refreshOverview(false);
     } catch (err) {
