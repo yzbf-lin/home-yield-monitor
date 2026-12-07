@@ -256,8 +256,17 @@ impl HomeViewerService {
             .replace('\n', "")
             .trim()
             .to_string();
-        if clean.len() >= 7 && clean[..7].eq_ignore_ascii_case("cookie:") {
+        if clean.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:")) {
             clean = clean[7..].trim().to_string();
+        }
+        if sid == "beike" && !clean.is_empty() {
+            let mut pairs = clean.split(';').map(str::trim).filter(|p| !p.is_empty()).peekable();
+            if !clean.is_ascii() || pairs.peek().is_none()
+                || pairs.any(|p| cookie_store::RawCookie::parse(p).is_err())
+                || reqwest::header::HeaderValue::from_str(&clean).is_err()
+            {
+                return Err(anyhow!("请输入贝壳请求头中的 Cookie，格式为 name=value，多项用分号分隔"));
+            }
         }
 
         let mut map: HashMap<String, String> = self

@@ -1065,7 +1065,7 @@
               <option value="core_first">核心双源优先（贝壳+幸福里为主，其余补缺）</option>
               <option value="auto_fallback">按顺位主备补缺（单主源 + 备源）</option>
               <option value="multi_merge">全源融合校核（全部就绪平台合并）</option>
-              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
+              <option value="beike">仅贝壳找房 (ke.com)</option>
               <option value="xingfuli">仅幸福里 (m.xflapp.com)</option>
               <option value="fang">仅房天下 (Fang.com)</option>
               <option value="917fc">仅917房产网 (917fc)</option>
@@ -1285,7 +1285,7 @@
               <option value="core_first">核心双源优先（贝壳+幸福里为主，其余补缺）</option>
               <option value="auto_fallback">按顺位主备补缺（单主源 + 备源）</option>
               <option value="multi_merge">全源融合校核（全部就绪平台合并）</option>
-              <option value="beike">仅贝壳找房 (ke.com · 需Cookie)</option>
+              <option value="beike">仅贝壳找房 (ke.com)</option>
               <option value="xingfuli">仅幸福里 (m.xflapp.com)</option>
               <option value="fang">仅房天下 (Fang.com)</option>
               <option value="917fc">仅917房产网 (917fc)</option>
@@ -1421,7 +1421,7 @@
                 <span class="strategy-title">核心双源优先</span>
                 <span class="tag-pill tag-ok">默认推荐</span>
               </div>
-              <p class="strategy-desc">以贝壳找房 + 幸福里为核心融合统计（未配贝壳 Cookie 自动先用幸福里）；仅样本不足阈值时由其余源补缺。</p>
+              <p class="strategy-desc">优先合并贝壳找房与幸福里的挂牌数据，样本不足时由其余数据源补充。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="auto_fallback">
               <div class="strategy-head">
@@ -1440,9 +1440,9 @@
             <button type="button" class="strategy-card" data-strategy="beike">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 贝壳找房</span>
-                <span class="source-badge src-beike">核心·需Cookie</span>
+                <span class="source-badge src-beike">核心源</span>
               </div>
-              <p class="strategy-desc">全国核心城市挂牌/基准直采，粘贴本机浏览器登录 Cookie 即可解锁（公开体量无需登录）。</p>
+              <p class="strategy-desc">查询支持城市的二手房和整租挂牌。遇到登录提示时可配置本人的贝壳 Cookie。</p>
             </button>
             <button type="button" class="strategy-card" data-strategy="xingfuli">
               <div class="strategy-head">
@@ -1518,15 +1518,15 @@
 
         <div class="source-section" id="cookieConfigSection">
           <div class="source-sec-head">
-            <h3 class="subhead" style="margin: 0;">3. 平台登录 Cookie 配置（解锁贝壳找房 / 提升安居客与 58 配额）</h3>
-            <span class="panel-note">仅由用户手动粘贴并存于本地 SQLite，绝不自动读取浏览器数据库</span>
+            <h3 class="subhead" style="margin: 0;">3. 平台登录 Cookie 配置（可选）</h3>
+            <span class="panel-note">手动配置的 Cookie 保存在本机数据库</span>
           </div>
           <div class="cookie-panel glass-inset" id="cookieConfigPanel">
             <div class="cookie-bar">
               <label class="field" style="min-width: 210px;">
                 <span>目标平台</span>
                 <select id="cookieSourceSelect">
-                  <option value="beike">贝壳找房 (ke.com · 解锁挂牌必须)</option>
+                  <option value="beike">贝壳找房 (ke.com · 按需登录)</option>
                   <option value="anjuke">安居客移动 (m.anjuke.com · 提升限额推荐)</option>
                   <option value="wuba">58同城移动 (m.58.com · 提升限额可选)</option>
                   <option value="xingfuli">幸福里 (m.xflapp.com · 可选)</option>
@@ -1544,10 +1544,10 @@
               <textarea id="cookieInput" class="cookie-textarea" rows="2" placeholder="在浏览器登录官网后按 F12 → Network → 任选该站点请求 → 复制 Request Headers 中的 Cookie 值粘贴至此…"></textarea>
             </label>
             <div class="cookie-actions">
-              <span class="cookie-help">提示：Cookie 仅保存在本机 <code>data/home_viewer.db</code>，不会上传至任何第三方；若过期失效将在健康状态中自动提示。</span>
+              <span class="cookie-help" id="cookieHelpText">测试使用下方的城市和小区关键词。小区留空时查询全市二手房首页。</span>
               <div class="source-save-btns">
                 <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearCookie">清除 Cookie</button>
-                <button type="button" class="btn btn-glass btn-sm" id="btnTestCookie">验证当前 Cookie</button>
+                <button type="button" class="btn btn-glass btn-sm" id="btnTestCookie">测试房源访问</button>
                 <button type="button" class="btn btn-liquid-primary btn-sm" id="btnSaveCookie">保存 Cookie</button>
               </div>
             </div>

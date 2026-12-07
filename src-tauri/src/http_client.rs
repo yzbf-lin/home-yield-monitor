@@ -1,11 +1,12 @@
 use crate::config::{DESKTOP_UA, HTTP_TIMEOUT_SECS, MAX_RETRIES, MOBILE_UA, REQUEST_DELAY_MS};
 use encoding_rs::{Encoding, GBK, UTF_8};
 use reqwest::blocking::Client;
+use reqwest::cookie::CookieStore as CookieProvider;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, COOKIE, USER_AGENT};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -75,6 +76,135 @@ pub struct HttpResponse {
     pub text: String,
 }
 
+fn is_beike_host(host: &str) -> bool {
+    host == "ke.com" || host.ends_with(".ke.com")
+}
+
+fn is_beike_https(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(is_beike_host)
+}
+
+fn check_beike_status(status: u16) -> Result<(), HttpError> {
+    match status {
+        401 => Err(HttpError::AuthRequired(
+            "贝壳需要有效的登录会话 (HTTP 401)".into(),
+        )),
+        403 => Err(HttpError::Blocked("贝壳拒绝访问 (HTTP 403)".into())),
+        400..=499 => Err(HttpError::Other(format!("贝壳请求失败 (HTTP {status})"))),
+        _ => Ok(()),
+    }
+}
+
+#[derive(Default)]
+struct BeikeCookies {
+    // A pasted request header has no Path or Domain attributes. Once the server
+    // supplies a name, discard all bootstrap values for it and honor its scope.
+    bootstrap: Vec<(String, String)>,
+    received: cookie_store::CookieStore,
+}
+
+#[derive(Default)]
+struct BeikeCookieProvider(RwLock<BeikeCookies>);
+
+impl BeikeCookieProvider {
+    fn new(header: &str) -> Self {
+        let bootstrap = header
+            .split(';')
+            .filter_map(|pair| cookie_store::RawCookie::parse(pair.trim()).ok())
+            .map(|c| (c.name().to_owned(), c.value().to_owned()))
+            .collect();
+        Self(RwLock::new(BeikeCookies {
+            bootstrap,
+            ..Default::default()
+        }))
+    }
+}
+
+impl CookieProvider for BeikeCookieProvider {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        if !is_beike_https(url) {
+            return;
+        }
+        let mut state = self.0.write().unwrap();
+        for value in headers.filter_map(|v| v.to_str().ok()) {
+            let Ok(cookie) = cookie_store::Cookie::parse(value, url) else {
+                continue;
+            };
+            if !cookie.domain.as_cow().as_deref().is_some_and(is_beike_host) {
+                continue;
+            }
+            let name = cookie.name().to_owned();
+            // An expired cookie without an exact stored match is still a valid
+            // instruction to discard a manually configured value of that name.
+            match state.received.insert(cookie.into_owned(), url) {
+                Ok(_) | Err(cookie_store::CookieError::Expired) => {
+                    state.bootstrap.retain(|(key, _)| key != &name);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        if !is_beike_https(url) {
+            return None;
+        }
+        let state = self.0.read().unwrap();
+        let mut cookies = state.received.matches(url);
+        cookies.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        let pairs: Vec<_> = cookies
+            .into_iter()
+            .map(|c| c.name_value())
+            .chain(
+                state
+                    .bootstrap
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        if pairs.is_empty() {
+            return None;
+        }
+        let mut header = HeaderValue::from_str(&pairs.join("; ")).ok()?;
+        header.set_sensitive(true);
+        Some(header)
+    }
+}
+
+#[derive(Default)]
+struct BeikeSession {
+    cookies: Arc<BeikeCookieProvider>,
+    client: OnceLock<Client>,
+}
+
+impl BeikeSession {
+    fn new(header: &str) -> Self {
+        Self {
+            cookies: Arc::new(BeikeCookieProvider::new(header)),
+            client: OnceLock::new(),
+        }
+    }
+
+    fn client(&self) -> Client {
+        self.client
+            .get_or_init(|| {
+                Client::builder()
+                    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+                    .cookie_provider(self.cookies.clone())
+                    .build()
+                    .expect("failed to build Beike HTTP client")
+            })
+            .clone()
+    }
+}
+
+#[derive(Default)]
+struct PlatformSessions {
+    configured: HashMap<String, String>,
+    beike: BeikeSession,
+}
+
 pub struct PoliteHttpClient {
     client: Client,
     default_delay: Duration,
@@ -83,8 +213,7 @@ pub struct PoliteHttpClient {
     /// Per-host (or shared platform-group) mutex ensuring strictly 1 in-flight request
     /// across the entire process plus timestamp of last completion for jittered pacing.
     host_gates: Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>,
-    /// User-supplied per-platform session cookies (keyed by platform ID: beike/xingfuli/anjuke/wuba/fang).
-    domain_cookies: RwLock<HashMap<String, String>>,
+    sessions: RwLock<PlatformSessions>,
     jitter_seq: AtomicU64,
 }
 
@@ -110,7 +239,7 @@ impl PoliteHttpClient {
             host_delays,
             max_retries: MAX_RETRIES,
             host_gates: Mutex::new(HashMap::new()),
-            domain_cookies: RwLock::new(HashMap::new()),
+            sessions: RwLock::new(PlatformSessions::default()),
             jitter_seq: AtomicU64::new(1),
         }
     }
@@ -120,36 +249,43 @@ impl PoliteHttpClient {
             .replace(['\r', '\n'], " ")
             .trim()
             .to_string();
-        let mut guard = self.domain_cookies.write().unwrap();
+        let mut guard = self.sessions.write().unwrap();
+        // Responses still in flight belong to the previous client's cookie
+        // provider and cannot repopulate a cleared or replaced session.
+        if platform_id == "beike" {
+            guard.beike = BeikeSession::new(&cleaned);
+        }
         if cleaned.is_empty() {
-            guard.remove(platform_id);
+            guard.configured.remove(platform_id);
         } else {
-            guard.insert(platform_id.to_string(), cleaned);
+            guard.configured.insert(platform_id.to_string(), cleaned);
         }
     }
 
     pub fn load_platform_cookies(&self, map: &HashMap<String, String>) {
-        let mut guard = self.domain_cookies.write().unwrap();
-        guard.clear();
+        let mut guard = self.sessions.write().unwrap();
+        guard.configured.clear();
         for (k, v) in map {
             let cleaned = v.replace(['\r', '\n'], " ").trim().to_string();
             if !cleaned.is_empty() {
-                guard.insert(k.clone(), cleaned);
+                guard.configured.insert(k.clone(), cleaned);
             }
         }
+        guard.beike = BeikeSession::new(guard.configured.get("beike").map_or("", String::as_str));
     }
 
     pub fn has_platform_cookie(&self, platform_id: &str) -> bool {
-        let guard = self.domain_cookies.read().unwrap();
+        let guard = self.sessions.read().unwrap();
         guard
+            .configured
             .get(platform_id)
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false)
     }
 
     pub fn platform_cookie_meta(&self, platform_id: &str) -> (bool, String, usize) {
-        let guard = self.domain_cookies.read().unwrap();
-        match guard.get(platform_id) {
+        let guard = self.sessions.read().unwrap();
+        match guard.configured.get(platform_id) {
             Some(s) if !s.trim().is_empty() => {
                 let len = s.len();
                 let chars: Vec<char> = s.chars().collect();
@@ -167,9 +303,7 @@ impl PoliteHttpClient {
     }
 
     fn cookie_for_host(&self, host: &str) -> Option<String> {
-        let key = if host.ends_with(".ke.com") || host == "ke.com" || host.ends_with(".lianjia.com") {
-            "beike"
-        } else if host.ends_with(".xflapp.com") || host == "xflapp.com" {
+        let key = if host.ends_with(".xflapp.com") || host == "xflapp.com" {
             "xingfuli"
         } else if host.ends_with(".anjuke.com") || host == "anjuke.com" {
             "anjuke"
@@ -180,7 +314,7 @@ impl PoliteHttpClient {
         } else {
             return None;
         };
-        self.domain_cookies.read().unwrap().get(key).cloned()
+        self.sessions.read().unwrap().configured.get(key).cloned()
     }
 
     fn host_base_delay(&self, host: &str) -> Duration {
@@ -190,7 +324,7 @@ impl PoliteHttpClient {
         if host.ends_with(".917fc.com") || host == "917fc.com" {
             return Duration::from_millis(1350);
         }
-        if host.ends_with(".ke.com") || host == "ke.com" {
+        if is_beike_host(host) {
             return Duration::from_millis(1600);
         }
         if host.ends_with(".lianjia.com") {
@@ -237,7 +371,7 @@ impl PoliteHttpClient {
             || host == "58.com"
         {
             "__58_anjuke_group__".to_string()
-        } else if host.ends_with(".ke.com") || host == "ke.com" {
+        } else if is_beike_host(&host) {
             "__beike_group__".to_string()
         } else {
             host.clone()
@@ -296,6 +430,7 @@ impl PoliteHttpClient {
         headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("zh-CN,zh;q=0.9"));
 
         let (host, gate) = self.host_gate_for(url);
+        let beike = is_beike_host(&host);
         if let Some(cookie_str) = self.cookie_for_host(&host) {
             if let Ok(hv) = HeaderValue::from_str(&cookie_str) {
                 headers.insert(COOKIE, hv);
@@ -314,7 +449,12 @@ impl PoliteHttpClient {
                         thread::sleep(need);
                     }
                 }
-                let res = self.client.get(url).headers(headers.clone()).send();
+                let client = if beike {
+                    self.sessions.read().unwrap().beike.client()
+                } else {
+                    self.client.clone()
+                };
+                let res = client.get(url).headers(headers.clone()).send();
                 *last_ts = Some(Instant::now());
                 res
             };
@@ -336,6 +476,9 @@ impl PoliteHttpClient {
                         return Err(HttpError::Blocked(format!(
                             "Source gated by anti-bot/CAPTCHA/rate-limit (status={status}, url={final_url})"
                         )));
+                    }
+                    if beike {
+                        check_beike_status(status)?;
                     }
                     if status >= 500 {
                         last_err = format!("HTTP {status} for {url}");
@@ -381,5 +524,107 @@ impl PoliteHttpClient {
             "Failed GET {url} after {} attempts: {last_err}",
             self.max_retries
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receive(jar: &BeikeCookieProvider, url: &str, fields: &[&str]) {
+        let headers: Vec<_> = fields
+            .iter()
+            .map(|v| HeaderValue::from_str(v).unwrap())
+            .collect();
+        jar.set_cookies(&mut headers.iter(), &Url::parse(url).unwrap());
+    }
+
+    fn outgoing(jar: &BeikeCookieProvider, url: &str) -> Vec<String> {
+        jar.cookies(&Url::parse(url).unwrap())
+            .map(|h| h.to_str().unwrap().split("; ").map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn beike_server_rotation_and_deletion_retire_bootstrap_names() {
+        let sale = "https://fz.ke.com/ershoufang/list";
+        let rent = "https://fz.zu.ke.com/zufang/list";
+        let jar = BeikeCookieProvider::new("sid=old; gone=seed; prefs=ab==");
+        receive(
+            &jar,
+            sale,
+            &["sid=wrong; Domain=lianjia.com", "gone=wrong; Domain=com"],
+        );
+        assert_eq!(outgoing(&jar, sale), ["sid=old", "gone=seed", "prefs=ab=="]);
+
+        receive(
+            &jar,
+            sale,
+            &[
+                "sid=current; Path=/ershoufang; Secure; HttpOnly",
+                "gone=; Max-Age=0; Path=/",
+                "shared=ok; Domain=.ke.com; Path=/; Secure",
+            ],
+        );
+        assert_eq!(
+            outgoing(&jar, sale),
+            ["sid=current", "shared=ok", "prefs=ab=="]
+        );
+        assert_eq!(outgoing(&jar, rent), ["shared=ok", "prefs=ab=="]);
+        assert_eq!(
+            outgoing(&jar, "https://fz.ke.com/xiaoqu"),
+            ["shared=ok", "prefs=ab=="]
+        );
+        receive(&jar, sale, &["sid=; Path=/ershoufang; Max-Age=0"]);
+        assert_eq!(outgoing(&jar, sale), ["shared=ok", "prefs=ab=="]);
+
+        for outside in [
+            "https://fz.lianjia.com/",
+            "https://notke.com/",
+            "http://fz.ke.com/",
+        ] {
+            assert!(outgoing(&jar, outside).is_empty());
+            receive(&jar, outside, &["prefs=invalid; Domain=ke.com; Path=/"]);
+        }
+        assert_eq!(outgoing(&jar, sale), ["shared=ok", "prefs=ab=="]);
+    }
+
+    #[test]
+    fn beike_guest_and_replaced_sessions_are_isolated() {
+        let http = PoliteHttpClient::new();
+        let current = || http.sessions.read().unwrap().beike.cookies.clone();
+        let url = "https://fz.ke.com/";
+        let guest = current();
+        receive(&guest, url, &["guest=yes; Path=/"]);
+        assert_eq!(outgoing(&current(), url), ["guest=yes"]);
+        http.load_platform_cookies(&HashMap::from([(
+            "beike".to_owned(),
+            "sid=initial".to_owned(),
+        )]));
+        let initial = current();
+        assert_eq!(outgoing(&initial, url), ["sid=initial"]);
+        assert!(http.cookie_for_host("fz.lianjia.com").is_none());
+        assert!(http.cookie_for_host("fz.ke.com").is_none());
+        http.set_platform_cookie("beike", "sid=replaced");
+        let replaced = current();
+        receive(&initial, url, &["sid=late; Path=/"]);
+        assert_eq!(outgoing(&replaced, url), ["sid=replaced"]);
+        http.set_platform_cookie("beike", "");
+        receive(&replaced, url, &["sid=late; Path=/"]);
+        assert!(outgoing(&current(), url).is_empty());
+    }
+
+    #[test]
+    fn beike_client_errors_do_not_reach_the_listing_parser() {
+        assert!(matches!(
+            check_beike_status(401),
+            Err(HttpError::AuthRequired(_))
+        ));
+        assert!(matches!(
+            check_beike_status(403),
+            Err(HttpError::Blocked(_))
+        ));
+        assert!(matches!(check_beike_status(404), Err(HttpError::Other(_))));
+        assert!(check_beike_status(200).is_ok());
     }
 }

@@ -500,7 +500,7 @@ fn handle_request(
                 let keyword = body
                     .get("keyword")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("中海寰宇");
+                    .unwrap_or("");
                 return match service.test_source_cookie(source_id, city, keyword) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),

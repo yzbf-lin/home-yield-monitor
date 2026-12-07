@@ -908,7 +908,7 @@
     const bySrc = (telemetry && telemetry.by_source) || {};
     const openIds = [];
     const degradedIds = [];
-    const expiredCookieIds = [];
+    const loginRequiredIds = [];
     let readyCount = 0;
     let beikeReady = false;
     for (const sid of enabledSet) {
@@ -918,8 +918,8 @@
       if (h === "circuit_open") openIds.push(sid);
       else if (h === "degraded" || h === "half_open") degradedIds.push(sid);
       else if (h === "needs_cookie") {
-        if (st === sid || (sObj && sObj.cookie_configured)) {
-          expiredCookieIds.push(sid);
+        if (sid === "beike" || st === sid || (sObj && sObj.cookie_configured)) {
+          loginRequiredIds.push(sid);
         }
       } else {
         readyCount += 1;
@@ -928,12 +928,12 @@
     }
 
     srcDot.classList.remove("on", "warn");
-    srcDot.classList.add(openIds.length > 0 || degradedIds.length > 0 || expiredCookieIds.length > 0 ? "warn" : "on");
+    srcDot.classList.add(openIds.length > 0 || degradedIds.length > 0 || loginRequiredIds.length > 0 ? "warn" : "on");
     const label = STRATEGY_LABELS[st] || st;
     if (openIds.length > 0) {
       srcTxt.textContent = `${label}·${openIds.length}源熔断`;
-    } else if (expiredCookieIds.length > 0) {
-      srcTxt.textContent = `${label}·需Cookie`;
+    } else if (loginRequiredIds.length > 0) {
+      srcTxt.textContent = `${label}·需登录`;
     } else if (degradedIds.length > 0) {
       srcTxt.textContent = `${label}·降级`;
     } else if (st === "core_first") {
@@ -947,8 +947,8 @@
       const alertPart =
         openIds.length > 0
           ? ` | ⚠️ 已熔断：${openIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
-          : expiredCookieIds.length > 0
-          ? ` | ⚠️ 需更新 Cookie：${expiredCookieIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
+          : loginRequiredIds.length > 0
+          ? ` | ⚠️ 需要登录：${loginRequiredIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
           : degradedIds.length > 0
           ? ` | ⚠️ 降级/试探：${degradedIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
           : " | 就绪数据源运行正常";
@@ -3287,7 +3287,7 @@
         const remMin = remSecs > 0 ? Math.ceil(remSecs / 60) : 0;
         const healthBadge =
           meta.health === "needs_cookie"
-            ? `<span class="tag-pill tag-warn">${meta.cookie_configured ? "Cookie 已过期" : "需配置 Cookie"}</span>`
+            ? `<span class="tag-pill tag-warn">${meta.cookie_configured ? "需要重新登录" : "需要登录"}</span>`
             : meta.health === "circuit_open"
             ? `<span class="tag-pill tag-warn">已熔断${remMin ? ` · 剩${remMin}分` : ""}</span>`
             : meta.health === "half_open"
@@ -3298,9 +3298,9 @@
         const cookieChip = meta.cookie_supported
           ? meta.cookie_configured
             ? `<button type="button" class="cookie-chip is-set src-cookie-jump" data-src-id="${escapeHtml(id)}" title="已配置本机 Cookie（点击修改或验证）">🍪 Cookie 已配</button>`
-            : meta.cookie_required
+            : meta.cookie_required || meta.health === "needs_cookie"
             ? `<button type="button" class="cookie-chip is-req src-cookie-jump" data-src-id="${escapeHtml(id)}" title="点击立即配置该平台登录 Cookie">🍪 去配 Cookie</button>`
-            : `<button type="button" class="cookie-chip src-cookie-jump" data-src-id="${escapeHtml(id)}" title="可选配置登录 Cookie 以提升配额">🍪 可配 Cookie</button>`
+            : `<button type="button" class="cookie-chip src-cookie-jump" data-src-id="${escapeHtml(id)}" title="可选配置本机登录 Cookie">🍪 可配 Cookie</button>`
           : "";
         const chPills = (meta.channels || [])
           .map((ch) => `<span class="source-ch-pill">${escapeHtml(CHANNEL_LABELS[ch] || ch)}</span>`)
@@ -3433,6 +3433,17 @@
     const pill = $("cookieStatusPill");
     const prev = $("cookiePreviewText");
     const clearBtn = $("btnClearCookie");
+    const testBtn = $("btnTestCookie");
+    const help = $("cookieHelpText");
+    const needsLogin = meta && (meta.health === "needs_cookie" || meta.cookie_required);
+    if (testBtn && !testBtn.disabled) {
+      testBtn.textContent = sid === "beike" ? "测试房源访问" : "验证当前 Cookie";
+    }
+    if (help) {
+      help.textContent = sid === "beike"
+        ? "测试使用下方的城市和小区关键词。小区留空时查询全市二手房首页。"
+        : "Cookie 保存在本机 data/home_viewer.db。站点要求重新登录时，请更新已保存的 Cookie。";
+    }
     if (pill) {
       if (meta && meta.cookie_configured) {
         if (meta.health === "needs_cookie") {
@@ -3442,9 +3453,9 @@
           pill.className = "tag-pill tag-ok";
           pill.textContent = "已配置本机 Cookie";
         }
-      } else if (meta && meta.cookie_required) {
+      } else if (needsLogin) {
         pill.className = "tag-pill tag-warn";
-        pill.textContent = "未配置（必须）";
+        pill.textContent = "未配置 · 需要登录";
       } else {
         pill.className = "tag-pill tag-muted";
         pill.textContent = "未配置（匿名）";
@@ -3454,9 +3465,11 @@
       prev.textContent =
         meta && meta.cookie_configured
           ? `已保存摘要：${meta.cookie_preview || "***"}（${meta.cookie_len || 0} 字符）`
-          : meta && meta.cookie_required
-          ? "粘贴登录后 Cookie 即可解锁贝壳二手房/整租/基准直采"
-          : "当前使用公开匿名访问；粘贴登录后 Cookie 可提升批量配额";
+          : needsLogin
+          ? "请在官网登录后配置本人的 Cookie"
+          : sid === "beike"
+          ? "可直接测试公开房源页面"
+          : "当前使用公开匿名访问。粘贴登录后 Cookie 可提升批量配额";
     }
     if (clearBtn) {
       clearBtn.disabled = !(meta && meta.cookie_configured);
@@ -3486,7 +3499,7 @@
       updateTopbarSourcePill(st.config, st.sources, st.telemetry);
       if (resEl) {
         resEl.className = "cookie-result is-ok";
-        resEl.textContent = `已将 ${SOURCE_LABELS[sid] || sid} Cookie 保存至本地数据库并重置熔断，建议点击「验证当前 Cookie」实测连通性。`;
+        resEl.textContent = `已保存 ${SOURCE_LABELS[sid] || sid} Cookie，可点击「${sid === "beike" ? "测试房源访问" : "验证当前 Cookie"}」测试连通性。`;
       }
       showToast(`已保存 ${SOURCE_LABELS[sid] || sid} 本机 Cookie`);
     } catch (err) {
@@ -3531,14 +3544,15 @@
   async function handleTestCookie() {
     const sid = (($("cookieSourceSelect") && $("cookieSourceSelect").value) || "beike").trim();
     const city = (($("probeCity") && $("probeCity").value) || "福州").trim();
-    const keyword = (($("probeKeyword") && $("probeKeyword").value) || "中海寰宇").trim();
+    const enteredKeyword = ($("probeKeyword")?.value || "").trim();
+    const keyword = sid === "beike" ? enteredKeyword : enteredKeyword || "中海寰宇";
     const btn = $("btnTestCookie");
     const resEl = $("cookieTestResult");
     btn.disabled = true;
     btn.textContent = "验证中…";
     if (resEl) {
       resEl.className = "cookie-result";
-      resEl.textContent = `正在使用当前配置对 ${SOURCE_LABELS[sid] || sid} 执行单次礼貌探测（「${city} · ${keyword}」）…`;
+      resEl.textContent = `正在查询 ${SOURCE_LABELS[sid] || sid} 的二手房（${city} · ${keyword || "全市"}）…`;
     }
     try {
       const res = await api("/api/sources/cookies/test", {
@@ -3568,7 +3582,7 @@
       showToast(`验证失败：${err.message}`);
     } finally {
       btn.disabled = false;
-      btn.textContent = "验证当前 Cookie";
+      syncCookieEditorPanel();
     }
   }
 
@@ -3664,7 +3678,9 @@
       const stLabel = STRATEGY_LABELS[cfg.strategy] || cfg.strategy;
       const prioTxt = (cfg.priority || []).slice(0, 3).map((id) => SOURCE_LABELS[id] || id).join(" → ");
       const bk = (ov.source_status.sources || []).find((x) => x.id === "beike");
-      const ckTxt = bk && bk.cookie_configured ? "贝壳 Cookie 已配置" : "贝壳 Cookie 未配置（已自动先用幸福里）";
+      const ckTxt = bk && bk.health === "needs_cookie"
+        ? "贝壳需要登录"
+        : bk && bk.cookie_configured ? "贝壳 Cookie 已配置" : "贝壳使用公开访问";
       $("setSrcSummary").textContent = `当前策略：${stLabel} · 优先 ${prioTxt} · ${ckTxt}`;
     }
     if ($("setSchSummary") && ov && ov.schedule) {

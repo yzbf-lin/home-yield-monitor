@@ -2,14 +2,14 @@ use crate::analytics::round_digits;
 use crate::cities::CityInfo;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
 use crate::fang::percent_encode_utf8;
-use crate::http_client::{HttpError, PoliteHttpClient};
+use crate::http_client::{HttpError, HttpResponse, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
@@ -22,6 +22,9 @@ static RE_ZU_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/zufang/([A-Za-z0-9]+)\
 static RE_XQ_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/xiaoqu/(\d+)/?").unwrap());
 static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北\s/]{1,8}$").unwrap());
 static RE_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})年").unwrap());
+static EMPTY_LISTINGS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"没有找到(?:相关|符合条件的)房源|暂无(?:相关|符合条件的)房源|(?:共找到|为您找到)\s*0\s*套").unwrap()
+});
 
 fn clean_text(text: &str) -> String {
     RE_WS.replace_all(text, " ").trim().to_string()
@@ -43,19 +46,66 @@ fn sel(s: &str) -> Selector {
     Selector::parse(s).unwrap()
 }
 
-/// Parse Beike (`{code}.ke.com/ershoufang/...`) secondhand listing HTML.
-/// Handles both classic `ul.sellListContent li.clear` and `li.content__list--item`.
-pub fn parse_beike_esf_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
-    if html.contains("没有找到相关房源") || html.contains("共找到<span> 0 </span>套") {
-        return Vec::new();
-    }
-    let main_html = match html.find("为您推荐") {
-        Some(pos) => &html[..pos],
-        None => html,
-    };
+#[derive(Clone, Copy)]
+enum ListingChannel {
+    Sale,
+    Rent,
+}
 
-    let doc = Html::parse_document(main_html);
-    let card_sel = sel("ul.sellListContent > li");
+fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<Vec<ListingRecord>, HttpError> {
+    let doc = Html::parse_document(html);
+    let (label, card_selector) = match channel {
+        ListingChannel::Sale => ("二手房", sel("ul.sellListContent > li")),
+        ListingChannel::Rent => ("租房", sel("div.content__list--item")),
+    };
+    let mut cards = Vec::new();
+    let mut visible_text = String::new();
+    let mut first_card_at = None;
+    for node in doc.root_element().descendants() {
+        let card = ElementRef::wrap(node).filter(|el| card_selector.matches(el));
+        let text = node.value().as_text();
+        if card.is_none() && text.is_none() {
+            continue;
+        }
+        if node.ancestors().filter_map(ElementRef::wrap).any(|el| {
+            matches!(el.value().name(), "head" | "script" | "style" | "template" | "noscript")
+                || el.attr("hidden").is_some()
+        }) {
+            continue;
+        }
+        if let Some(el) = card {
+            if el.attr("hidden").is_none() {
+                first_card_at.get_or_insert(visible_text.len());
+                cards.push(el);
+            }
+        } else if let Some(text) = text {
+            if let Some((prefix, _)) = text.split_once("为您推荐").or_else(|| text.split_once("为你推荐")) {
+                visible_text.push_str(prefix);
+                break;
+            }
+            visible_text.push_str(text);
+        }
+    }
+    let header_end = first_card_at.unwrap_or(visible_text.len());
+    if EMPTY_LISTINGS.is_match(&visible_text[..header_end]) {
+        return Ok(Vec::new());
+    }
+    let records = match channel {
+        ListingChannel::Sale => sale_cards(cards, city_code),
+        ListingChannel::Rent => rent_cards(cards, city_code),
+    };
+    if records.is_empty() && !EMPTY_LISTINGS.is_match(&visible_text) {
+        return Err(HttpError::Other(format!("贝壳{label}页面未找到可解析的挂牌信息或零房源提示")));
+    }
+    Ok(records)
+}
+
+/// Parse Beike (`{code}.ke.com/ershoufang/...`) secondhand listing HTML.
+pub fn parse_beike_esf_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
+    listing_page(html, city_code, ListingChannel::Sale).unwrap_or_default()
+}
+
+fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord> {
     let title_a_sel = sel("div.title a[href]");
     let pos_a_sel = sel("div.positionInfo a");
     let house_info_sel = sel("div.houseInfo");
@@ -66,7 +116,7 @@ pub fn parse_beike_esf_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
     let mut seen = HashSet::new();
     let mut records = Vec::new();
 
-    for li in doc.select(&card_sel) {
+    for li in cards {
         let Some(a) = li.select(&title_a_sel).next() else {
             continue;
         };
@@ -196,16 +246,10 @@ pub fn parse_beike_esf_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
 
 /// Parse Beike (`{code}.zu.ke.com/zufang/...`) rental listing HTML (`div.content__list--item`).
 pub fn parse_beike_zu_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
-    if html.contains("没有找到符合条件的房源") || html.contains("共找到<span>0</span>套") {
-        return Vec::new();
-    }
-    let main_html = match html.find("为您推荐") {
-        Some(pos) => &html[..pos],
-        None => html,
-    };
+    listing_page(html, city_code, ListingChannel::Rent).unwrap_or_default()
+}
 
-    let doc = Html::parse_document(main_html);
-    let card_sel = sel("div.content__list--item");
+fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord> {
     let title_a_sel = sel("p.content__list--item--title a[href]");
     let des_sel = sel("p.content__list--item--des");
     let price_sel = sel("span.content__list--item-price em, span.content__list--item-price");
@@ -214,7 +258,7 @@ pub fn parse_beike_zu_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
     let mut seen = HashSet::new();
     let mut records = Vec::new();
 
-    for card in doc.select(&card_sel) {
+    for card in cards {
         let Some(a) = card.select(&title_a_sel).next() else {
             continue;
         };
@@ -370,24 +414,43 @@ pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
     out
 }
 
-/// 贝壳找房 (`ke.com`) collector using user-provided logged-in Cookie (stored locally).
-/// Never bypasses login walls or CAPTCHAs; cleanly reports `HttpError::AuthRequired`
-/// when no Cookie is configured or when the user's session expires.
+const ACCESS_READY: u8 = 0;
+const ACCESS_LOGIN_REQUIRED: u8 = 1;
+const ACCESS_BLOCKED: u8 = 2;
+
+fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<String> {
+    let base = format!("https://{code}.ke.com/ershoufang/");
+    let keyword = keyword.trim();
+    if keyword.is_empty() {
+        return vec![base];
+    }
+    let filter = match community_id {
+        Some(id) => format!("c{id}"),
+        None => format!("rs{}", percent_encode_utf8(keyword)),
+    };
+    vec![format!("{base}{filter}/"), format!("{base}pg2{filter}/")]
+}
+
+/// Collect public listings or use a configured session when present.
 pub struct BeikeCollector {
     http: Arc<PoliteHttpClient>,
-    blocked: AtomicBool,
+    access_state: AtomicU8,
 }
 
 impl BeikeCollector {
     pub fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
-            blocked: AtomicBool::new(false),
+            access_state: AtomicU8::new(ACCESS_READY),
         }
     }
 
     pub fn is_blocked(&self) -> bool {
-        self.blocked.load(Ordering::Relaxed)
+        self.access_state.load(Ordering::Relaxed) == ACCESS_BLOCKED
+    }
+
+    pub fn needs_login(&self) -> bool {
+        self.access_state.load(Ordering::Relaxed) == ACCESS_LOGIN_REQUIRED
     }
 
     pub fn has_cookie(&self) -> bool {
@@ -395,41 +458,64 @@ impl BeikeCollector {
     }
 
     pub fn reset_breakers(&self) {
-        self.blocked.store(false, Ordering::Relaxed);
+        self.access_state.store(ACCESS_READY, Ordering::Relaxed);
     }
 
-    fn require_cookie(&self) -> Result<(), HttpError> {
-        if self.is_blocked() {
-            return Err(HttpError::Blocked("beike circuit breaker open".into()));
+    fn check_access(&self) -> Result<(), HttpError> {
+        match self.access_state.load(Ordering::Relaxed) {
+            ACCESS_BLOCKED => Err(HttpError::Blocked("贝壳已要求安全验证，采集已停止".into())),
+            ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired("贝壳已要求登录，请更新登录会话".into())),
+            _ => Ok(()),
         }
-        if !self.has_cookie() {
-            return Err(HttpError::AuthRequired(
-                "未配置贝壳找房登录 Cookie（请在「数据源与 Cookie」中粘贴您本机登录 ke.com 后的 Cookie）".into(),
-            ));
-        }
-        Ok(())
     }
 
-    /// Resolve exact Beike `communityId` via public zero-auth `headerSearch` JSON API.
+    fn get(&self, url: &str) -> Result<HttpResponse, HttpError> {
+        self.check_access()?;
+        self.http.get(url, false).inspect_err(|err| self.record_access_error(err))
+    }
+
+    fn record_access_error(&self, err: &HttpError) {
+        let state = match err {
+            HttpError::Blocked(_) => ACCESS_BLOCKED,
+            HttpError::AuthRequired(_) => ACCESS_LOGIN_REQUIRED,
+            HttpError::Other(_) => return,
+        };
+        self.access_state.fetch_max(state, Ordering::Relaxed);
+    }
+
+    /// Resolve a Beike `communityId` using the site's community search.
     pub fn resolve_community_id(&self, city: &CityInfo, keyword: &str) -> Option<String> {
-        let code = city.lianjia_code.as_deref()?;
-        let cid = city.lianjia_city_id?;
+        self.lookup_community_id(city, keyword).ok().flatten()
+    }
+
+    fn lookup_community_id(&self, city: &CityInfo, keyword: &str) -> Result<Option<String>, HttpError> {
+        let (Some(code), Some(cid)) = (city.lianjia_code.as_deref(), city.lianjia_city_id) else {
+            return Ok(None);
+        };
         let kw_q = percent_encode_utf8(keyword.trim());
         let url = format!(
             "https://{code}.ke.com/api/headerSearch?channel=ershoufang&cityId={cid}&keyword={kw_q}"
         );
-        let resp = self.http.get(&url, false).ok()?;
-        let payload: Value = serde_json::from_str(&resp.text).ok()?;
-        let top = payload
+        let resp = match self.get(&url) {
+            Ok(resp) => resp,
+            Err(HttpError::Other(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Ok(payload) = serde_json::from_str::<Value>(&resp.text) else {
+            return Ok(None);
+        };
+        let id = payload
             .get("data")
             .and_then(|d| d.get("result").or_else(|| d.get("data").and_then(|dd| dd.get("result"))))
             .and_then(|r| r.as_array())
-            .and_then(|a| a.first())?;
-        top.get("communityId").and_then(|v| match v {
-            Value::String(s) if !s.is_empty() => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        })
+            .and_then(|a| a.first())
+            .and_then(|top| top.get("communityId"))
+            .and_then(|v| match v {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+        Ok(id)
     }
 
     pub fn fetch_sale_listings(
@@ -437,32 +523,25 @@ impl BeikeCollector {
         city: &CityInfo,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        self.require_cookie()?;
+        self.check_access()?;
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
         };
-        let kw_q = percent_encode_utf8(search_keyword.trim());
-        let comm_id = self.resolve_community_id(city, search_keyword);
+        let keyword = search_keyword.trim();
+        let comm_id = if !keyword.is_empty() && self.has_cookie() {
+            self.lookup_community_id(city, keyword)?
+        } else {
+            None
+        };
         let mut seen = HashSet::new();
         let mut dedup = Vec::new();
         let mut pages_fetched = 0usize;
 
-        for page in 1..=2 {
-            let url = if let Some(ref cid) = comm_id {
-                if page == 1 {
-                    format!("https://{code}.ke.com/ershoufang/c{cid}/")
-                } else {
-                    format!("https://{code}.ke.com/ershoufang/pg{page}c{cid}/")
-                }
-            } else if page == 1 {
-                format!("https://{code}.ke.com/ershoufang/rs{kw_q}/")
-            } else {
-                format!("https://{code}.ke.com/ershoufang/pg{page}rs{kw_q}/")
-            };
-            match self.http.get(&url, false) {
+        for url in sale_page_urls(code, keyword, comm_id.as_deref()) {
+            match self.get(&url) {
                 Ok(resp) => {
                     pages_fetched += 1;
-                    let items = parse_beike_esf_page(&resp.text, code);
+                    let items = listing_page(&resp.text, code, ListingChannel::Sale)?;
                     let mut added = 0usize;
                     for rec in items {
                         if seen.insert(rec.source_listing_id.clone()) {
@@ -474,15 +553,9 @@ impl BeikeCollector {
                         break;
                     }
                 }
-                Err(HttpError::Blocked(msg)) => {
-                    self.blocked.store(true, Ordering::Relaxed);
-                    return Err(HttpError::Blocked(msg));
-                }
-                Err(HttpError::AuthRequired(msg)) => {
-                    return Err(HttpError::AuthRequired(msg));
-                }
+                Err(e @ (HttpError::Blocked(_) | HttpError::AuthRequired(_))) => return Err(e),
                 Err(e) => {
-                    if page == 1 {
+                    if pages_fetched == 0 {
                         return Err(e);
                     }
                     break;
@@ -504,7 +577,7 @@ impl BeikeCollector {
         city: &CityInfo,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        self.require_cookie()?;
+        self.check_access()?;
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
         };
@@ -520,10 +593,10 @@ impl BeikeCollector {
             } else {
                 format!("https://{code}.zu.ke.com/zufang/pg{page}rt200600000001rs{kw_q}/")
             };
-            match self.http.get(&url, false) {
+            match self.get(&url) {
                 Ok(resp) => {
                     pages_fetched += 1;
-                    let items = parse_beike_zu_page(&resp.text, code);
+                    let items = listing_page(&resp.text, code, ListingChannel::Rent)?;
                     let mut added = 0usize;
                     for rec in items {
                         if seen.insert(rec.source_listing_id.clone()) {
@@ -535,13 +608,7 @@ impl BeikeCollector {
                         break;
                     }
                 }
-                Err(HttpError::Blocked(msg)) => {
-                    self.blocked.store(true, Ordering::Relaxed);
-                    return Err(HttpError::Blocked(msg));
-                }
-                Err(HttpError::AuthRequired(msg)) => {
-                    return Err(HttpError::AuthRequired(msg));
-                }
+                Err(e @ (HttpError::Blocked(_) | HttpError::AuthRequired(_))) => return Err(e),
                 Err(e) => {
                     if page == 1 {
                         return Err(e);
@@ -568,14 +635,18 @@ impl BeikeCollector {
             return Ok(Vec::new());
         };
         // If user has Cookie, fetch full xiaoqu page with benchmark price; otherwise use public headerSearch!
-        if self.has_cookie() && !self.is_blocked() {
+        if self.has_cookie() {
             let kw_q = percent_encode_utf8(keyword.trim());
             let url = format!("https://{code}.ke.com/xiaoqu/rs{kw_q}/");
-            if let Ok(resp) = self.http.get(&url, false) {
-                let items = parse_beike_xiaoqu_page(&resp.text, code);
-                if !items.is_empty() {
-                    return Ok(items);
+            match self.get(&url) {
+                Ok(resp) => {
+                    let items = parse_beike_xiaoqu_page(&resp.text, code);
+                    if !items.is_empty() {
+                        return Ok(items);
+                    }
                 }
+                Err(HttpError::Other(_)) => (),
+                Err(e) => return Err(e),
             }
         }
 
@@ -587,7 +658,7 @@ impl BeikeCollector {
         let url = format!(
             "https://{code}.ke.com/api/headerSearch?channel=xiaoqu&cityId={cid}&keyword={kw_q}"
         );
-        let resp = self.http.get(&url, false)?;
+        let resp = self.get(&url)?;
         let Ok(payload) = serde_json::from_str::<Value>(&resp.text) else {
             return Ok(Vec::new());
         };
@@ -626,13 +697,13 @@ impl BeikeCollector {
         city: &CityInfo,
         keyword: &str,
     ) -> Result<Option<BenchmarkInfo>, HttpError> {
-        self.require_cookie()?;
+        self.check_access()?;
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok(None);
         };
         let kw_q = percent_encode_utf8(keyword.trim());
         let url = format!("https://{code}.ke.com/xiaoqu/rs{kw_q}/");
-        match self.http.get(&url, false) {
+        match self.get(&url) {
             Ok(resp) => {
                 let items = parse_beike_xiaoqu_page(&resp.text, code);
                 let Some(top) = items.first() else {
@@ -658,11 +729,82 @@ impl BeikeCollector {
                     source: "beike".to_string(),
                 }))
             }
-            Err(HttpError::Blocked(msg)) => {
-                self.blocked.store(true, Ordering::Relaxed);
-                Err(HttpError::Blocked(msg))
-            }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sale_page_urls_keep_city_and_keyword_requests_separate() {
+        let base = "https://fz.ke.com/ershoufang/";
+        for keyword in ["", "  \t "] {
+            assert_eq!(sale_page_urls("fz", keyword, None), [base]);
+            assert_eq!(sale_page_urls("fz", keyword, Some("123")), [base]);
+        }
+        assert_eq!(
+            sale_page_urls("fz", " 东 ", None),
+            [format!("{base}rs%E4%B8%9C/"), format!("{base}pg2rs%E4%B8%9C/")]
+        );
+        assert_eq!(
+            sale_page_urls("fz", "东", Some("123")),
+            [format!("{base}c123/"), format!("{base}pg2c123/")]
+        );
+    }
+
+    #[test]
+    fn listing_pages_require_records_or_an_explicit_empty_result() {
+        for channel in [ListingChannel::Sale, ListingChannel::Rent] {
+            for html in [
+                "<h2>共找到 <span>0</span> 套房源</h2>",
+                "<p>没有找到符合条件的房源</p><h2>为您推荐</h2>",
+                "<p>没有找到相关房源</p>",
+            ] {
+                assert!(listing_page(html, "fz", channel).unwrap().is_empty());
+            }
+            for html in [
+                "<div id='app'></div>",
+                "<script>const fallback = '没有找到相关房源';</script>",
+                "<aside hidden>没有找到相关房源</aside>",
+                "<ul class='sellListContent'><li>价格待加载</li></ul>",
+                "<div class='content__list--item'>价格待加载</div>",
+            ] {
+                assert!(matches!(listing_page(html, "fz", channel), Err(HttpError::Other(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn recommendation_templates_do_not_hide_real_listings() {
+        let card = "<ul class='sellListContent'><li><div class='title'><a href='/ershoufang/123.html'>两居</a></div><div class='totalPrice'>98万</div></li></ul>";
+        let html = format!("<script>let header = '为您推荐';</script>{card}<h2>为您推荐</h2>{}", card.replace("123", "456"));
+        let records = listing_page(&html, "fz", ListingChannel::Sale).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source_listing_id, "bk_s_123");
+        let empty = format!("<h2>共找到<span>0</span>套</h2>{card}");
+        assert!(listing_page(&empty, "fz", ListingChannel::Sale).unwrap().is_empty());
+    }
+
+    #[test]
+    fn access_errors_stop_further_requests_until_reset() {
+        let collector = BeikeCollector::new(Arc::new(PoliteHttpClient::new()));
+        assert!(collector.check_access().is_ok());
+        collector.record_access_error(&HttpError::Other("unknown page".into()));
+        assert!(collector.check_access().is_ok());
+
+        collector.record_access_error(&HttpError::AuthRequired("login".into()));
+        assert!(collector.needs_login());
+        assert!(matches!(collector.get("http://127.0.0.1:0/"), Err(HttpError::AuthRequired(_))));
+        collector.reset_breakers();
+        assert!(collector.check_access().is_ok());
+
+        collector.record_access_error(&HttpError::Blocked("verify".into()));
+        assert!(collector.is_blocked());
+        assert!(matches!(collector.get("http://127.0.0.1:0/"), Err(HttpError::Blocked(_))));
+        collector.reset_breakers();
+        assert!(collector.check_access().is_ok());
     }
 }

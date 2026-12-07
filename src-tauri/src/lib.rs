@@ -421,7 +421,7 @@ async fn test_source_cookie(
 ) -> Result<Value, String> {
     let svc = Arc::clone(&state.service);
     let c = city.unwrap_or_else(|| "福州".to_string());
-    let kw = keyword.unwrap_or_else(|| "中海寰宇".to_string());
+    let kw = keyword.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         svc.test_source_cookie(&source_id, &c, &kw)
             .map_err(|e| e.to_string())

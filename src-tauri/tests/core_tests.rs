@@ -960,10 +960,14 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     let db = Database::open(&db_path).unwrap();
     let svc = HomeViewerService::from_db(db, paths.clone());
 
-    // Without cookie, Beike cleanly returns AuthRequired without making a network login loop
+    // Public listings are eligible for anonymous access. Only an actual login response
+    // should put this source into needs_cookie.
     let fz = resolve_city("福州").unwrap();
-    let err = svc.sources.beike.fetch_sale_listings(&fz, "中海寰宇").unwrap_err();
-    assert!(matches!(err, HttpError::AuthRequired(_)));
+    let (plan, _) = svc.sources.plan_sources_for_channel(
+        &SourceConfig::default(), "core_first", Some(&fz), "sale",
+    );
+    assert!(plan.iter().any(|s| s == "beike"));
+    let err = HttpError::AuthRequired("login required".into());
     svc.sources.telemetry.record_error("beike", &err, 1);
     assert_eq!(
         svc.sources.telemetry.get_entry_json("beike")["state"],
@@ -990,6 +994,9 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
         .as_str()
         .unwrap()
         .contains("1234567890"));
+    assert!(svc.update_source_cookie(&serde_json::json!({
+        "source_id": "beike", "cookie": "这是无效输入",
+    })).is_err());
 
     // Reload brand new Service from same DB -> Cookie automatically loaded into PoliteHttpClient
     let db2 = Database::open(&db_path).unwrap();
@@ -997,7 +1004,7 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert!(svc2.sources.http.has_platform_cookie("beike"));
     assert!(!svc2.sources.http.has_platform_cookie("anjuke"));
 
-    // Clear Cookie -> cleanly removed from DB & memory, Beike returns to needs_cookie
+    // Clearing the saved session returns Beike to anonymous access.
     let st2 = svc2
         .update_source_cookie(&serde_json::json!({
             "source_id": "beike",
@@ -1012,7 +1019,8 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
         .find(|s| s["id"] == "beike")
         .unwrap();
     assert_eq!(bk_cat2["cookie_configured"], false);
-    assert_eq!(bk_cat2["health"], "needs_cookie");
+    assert_eq!(bk_cat2["cookie_required"], false);
+    assert_eq!(bk_cat2["health"], "ready");
 }
 
 #[test]
@@ -1036,13 +1044,13 @@ fn test_core_first_beike_xingfuli_with_supplement_fallback() {
     let cfg = SourceConfig::default();
     assert_eq!(cfg.strategy, "core_first");
 
-    // Without Beike cookie: core tier degrades gracefully to Xingfuli (wave0_n = 1), followed by Fang/917/Anjuke/58
+    // Public listings participate in the same core tier as signed-in listings.
     let (plan_no_ck, w0_no_ck) =
         svc.sources
             .plan_sources_for_channel(&cfg, "core_first", Some(&fz), "sale");
-    assert_eq!(w0_no_ck, 1);
-    assert_eq!(plan_no_ck[0], "xingfuli");
-    assert_eq!(plan_no_ck[1], "fang");
+    assert_eq!(w0_no_ck, 2);
+    assert_eq!(&plan_no_ck[..2], &["beike", "xingfuli"]);
+    assert_eq!(plan_no_ck[2], "fang");
 
     // With Beike cookie: BOTH Beike & Xingfuli form Wave 0 core tier (wave0_n = 2)!
     svc.sources.http.set_platform_cookie("beike", "lianjia_token=2.00test_cookie");

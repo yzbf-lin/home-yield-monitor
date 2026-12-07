@@ -900,7 +900,7 @@ impl SourceManager {
                 .unwrap_or(0);
             let health_note = if health == "needs_cookie" {
                 if !cookie_configured {
-                    "需粘贴本机登录 Cookie 后解锁房源挂牌（公开在售/在租套数接口不受影响）".to_string()
+                    "平台要求登录，请在「数据源与 Cookie」中配置有效会话".to_string()
                 } else {
                     "已配置的 Cookie 可能已过期，请在浏览器重新登录后更新".to_string()
                 }
@@ -1002,10 +1002,10 @@ impl SourceManager {
                 "贝壳找房",
                 vec!["sale", "rent", "benchmark", "search"],
                 true,
-                true,
+                false,
                 "https://fz.ke.com/",
-                "已配置本机登录 Cookie · 1.8~2.4s 礼貌限速",
-                "真房源标杆平台（需在下方配置您本机浏览器登录 ke.com 后的 Cookie；未配置时自动跳过不报错，且公开体量 API 仍生效）。",
+                "公开挂牌可直接查询，遇到登录要求时提示",
+                "支持二手房、整租和小区参考均价。应用在本次运行中接收贝壳下发的 Cookie 更新。",
             ),
             build_item(
                 "anjuke",
@@ -1069,18 +1069,10 @@ impl SourceManager {
                 None => matches!(src, "fang" | "xingfuli" | "anjuke" | "wuba"),
             }
         };
-        let ready_for_auto = |src: &str| -> bool {
-            // Skip unconfigured cookie-required platforms (beike) in auto/core/multi modes
-            if src == "beike" && !self.http.has_platform_cookie("beike") {
-                return false;
-            }
-            true
-        };
-
         let ordered_enabled: Vec<String> = cfg
             .priority
             .iter()
-            .filter(|s| cfg.is_enabled(s) && supports_city(s) && ready_for_auto(s))
+            .filter(|s| cfg.is_enabled(s) && supports_city(s))
             .cloned()
             .collect();
 
@@ -1259,6 +1251,7 @@ impl SourceManager {
                                     p.completed += 1;
                                     p.state = "degraded".to_string();
                                 }
+                                drop(g);
                                 emit_progress(&pm);
                                 continue;
                             }
@@ -1302,6 +1295,7 @@ impl SourceManager {
                                     p.errors += 1;
                                     p.state = "circuit_open".to_string();
                                 }
+                                drop(g);
                                 emit_progress(&pm);
                                 continue;
                             }
@@ -2241,7 +2235,15 @@ impl SourceManager {
         let city = resolve_city(city_query)
             .ok_or_else(|| format!("无法识别城市 '{city_query}'"))?;
         let kw = keyword.trim();
-        let kw = if kw.is_empty() { "中海寰宇" } else { kw };
+        let kw = if source_id != "beike" && kw.is_empty() { "中海寰宇" } else { kw };
+
+        if source_id == "beike" && !city.supports_source("beike") {
+            return Ok(json!({
+                "ok": false, "source_id": source_id, "status": "unsupported_city",
+                "fetched_count": 0, "latency_ms": 0,
+                "message": format!("贝壳找房暂未覆盖「{}」", city.name),
+            }));
+        }
 
         self.reset_collector_breaker(source_id);
         self.telemetry.reset_source_state(source_id);
@@ -2264,21 +2266,35 @@ impl SourceManager {
         match res {
             Ok((recs, _)) => {
                 self.telemetry.record_success(source_id, recs.len(), ms);
-                Ok(json!({
+                let mut result = json!({
                     "ok": true,
                     "source_id": source_id,
                     "status": if recs.is_empty() { "empty" } else { "ok" },
                     "latency_ms": ms,
                     "fetched_count": recs.len(),
-                    "message": format!(
+                });
+                if source_id == "beike" {
+                    let area = if kw.is_empty() { "全市" } else { kw };
+                    let mut message = format!("已读取「{} · {}」二手房挂牌 {} 条", city.name, area, recs.len());
+                    if let Some(first) = recs.first() {
+                        message.push_str(&format!("。首条为「{}」", first.title));
+                        if let Some(price) = first.total_price_wan {
+                            message.push_str(&format!("，挂牌价 {price} 万元"));
+                        }
+                    }
+                    result["message"] = json!(message);
+                    result["listings"] = json!(recs);
+                } else {
+                    result["message"] = json!(format!(
                         "{} 验证通过：在「{} · {}」获取到 {} 条挂牌（耗时 {:.2}s）",
                         source_display_name(source_id),
                         city.name,
                         kw,
                         recs.len(),
                         ms as f64 / 1000.0
-                    ),
-                }))
+                    ));
+                }
+                Ok(result)
             }
             Err(e) => {
                 self.telemetry.record_error(source_id, &e, ms);
@@ -2516,31 +2532,50 @@ impl SourceManager {
                         "note": format!("城市「{}」暂未配置贝壳编码", city.name),
                     });
                 }
-                if !self.beike.has_cookie() {
-                    return json!({
+                match self.telemetry.can_attempt("beike") {
+                    Err(reason) => return json!({
                         "id": "beike", "name": "贝壳找房", "supported_city": true,
-                        "status": "needs_cookie", "latency_ms": 0,
-                        "note": "未配置 ke.com 登录 Cookie（粘贴本机 Cookie 后可解锁完整二手房与租房挂牌）",
-                    });
+                        "status": "blocked", "latency_ms": 0, "note": reason,
+                    }),
+                    Ok(true) => self.beike.reset_breakers(),
+                    Ok(false) => {}
                 }
                 let t0 = Instant::now();
+                let can_continue = || !self.beike.is_blocked() && !self.beike.needs_login();
                 let sr = self.beike.fetch_sale_listings(&city, kw);
-                let rr = self.beike.fetch_rent_listings(&city, kw);
-                let br = self.beike.fetch_benchmark(&city, kw);
+                let rr = can_continue().then(|| self.beike.fetch_rent_listings(&city, kw));
+                let br = can_continue().then(|| self.beike.fetch_benchmark(&city, kw));
                 let ms = t0.elapsed().as_millis() as u64;
                 let (sraw, sm, smed, serr) = eval_sale(&sr, "beike", ms);
-                let (rraw, rm, rmed, rerr) = eval_rent(&rr, "beike", ms);
-                if sr.is_ok() || rr.is_ok() {
+                let (rraw, rm, rmed, rerr) = rr.as_ref()
+                    .map(|r| eval_rent(r, "beike", ms))
+                    .unwrap_or_default();
+                let (bm, berr) = match br {
+                    Some(Ok(info)) => (info.and_then(|b| b.benchmark_price_sqm), String::new()),
+                    Some(Err(e)) => {
+                        self.telemetry.record_error("beike", &e, ms);
+                        (None, e.to_string())
+                    }
+                    None => (None, String::new()),
+                };
+                if serr.is_empty() && rerr.is_empty() && berr.is_empty() {
                     self.telemetry.record_success("beike", sm + rm, ms);
                 }
-                let bm = br.ok().flatten().and_then(|b| b.benchmark_price_sqm);
-                let st = classify(sm, rm, bm, &serr, &rerr);
+                let note = [serr, rerr, berr].into_iter()
+                    .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；");
+                let st = if self.beike.needs_login() {
+                    "needs_cookie"
+                } else if self.beike.is_blocked() {
+                    "blocked"
+                } else {
+                    classify(sm, rm, bm, &note, "")
+                };
                 json!({
                     "id": "beike", "name": "贝壳找房", "supported_city": true, "status": st,
                     "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
                     "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
                     "benchmark_price_sqm": bm,
-                    "note": ([serr, rerr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
+                    "note": note,
                 })
             });
 
