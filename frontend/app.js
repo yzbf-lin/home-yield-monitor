@@ -3267,6 +3267,26 @@
     openModal("editModal");
   }
 
+  function beikeVerificationPage(source) {
+    const t = source?.telemetry;
+    if (source?.id !== "beike" || !["circuit_open", "half_open"].includes(t?.state)) return "";
+    if (typeof t.verification_page !== "string") return "";
+    try {
+      const url = new URL(t.verification_page);
+      if (url.protocol !== "https:" || url.port || url.href !== url.origin + url.pathname) return "";
+      const saleOrCommunity = /^[a-z0-9-]+\.ke\.com$/.test(url.hostname) && /^\/(ershoufang|xiaoqu)\//.test(url.pathname);
+      const rent = /^[a-z0-9-]+\.zu\.ke\.com$/.test(url.hostname) && url.pathname.startsWith("/zufang/");
+      return saleOrCommunity || rent ? url.href : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function beikeVerificationAction(page) {
+    if (!page) return "";
+    return `<div class="beike-verification"><a class="listing-link btn btn-ghost btn-xs" href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer">打开贝壳原页验证 ↗</a> 如页面要求，请在外部浏览器完成验证。冷却结束后可再次测试房源访问。</div>`;
+  }
+
   function renderSourceModalState() {
     const draft = state.sourceDraft;
     if (!draft) return;
@@ -3366,6 +3386,7 @@
             <div class="source-row-desc">${escapeHtml(meta.description || "")}</div>
             ${telStrip}
             ${lastErrLine}
+            ${beikeVerificationAction(beikeVerificationPage(meta))}
             <div class="source-row-meta">
               <div class="source-ch-list">${chPills}</div>
               <span class="source-health-note">${escapeHtml(meta.health_note || "")}</span>
@@ -3463,6 +3484,16 @@
     const help = $("cookieHelpText");
     const guide = $("beikeCookieGuide");
     const input = $("cookieInput");
+    const result = $("cookieTestResult");
+    if (result?.dataset.testSource && result.dataset.testSource !== sid) {
+      result.className = "cookie-result hidden";
+      result.textContent = "";
+      delete result.dataset.testSource;
+    }
+    const action = result?.querySelector(".beike-verification");
+    if (action && action.querySelector("a").getAttribute("href") !== beikeVerificationPage(meta)) {
+      action.remove();
+    }
     if (guide) guide.classList.toggle("hidden", sid !== "beike");
     if (input) {
       input.placeholder = sid === "beike"
@@ -3585,6 +3616,7 @@
     btn.disabled = true;
     btn.textContent = "验证中…";
     if (resEl) {
+      resEl.dataset.testSource = sid;
       resEl.className = "cookie-result";
       resEl.textContent = `正在查询 ${SOURCE_LABELS[sid] || sid} 的二手房（${city} · ${keyword || "全市"}）…`;
     }
@@ -3603,13 +3635,18 @@
           res.source_status.telemetry
         );
       }
-      if (resEl) {
+      if (resEl?.dataset.testSource === sid) {
         resEl.className = `cookie-result ${res.ok ? "is-ok" : "is-err"}`;
         resEl.textContent = res.message || (res.ok ? "验证通过" : "验证未通过");
+        if (sid === "beike" && res.source_id === sid && res.ok === false && res.status === "blocked") {
+          const source = res.source_status?.sources?.find((s) => s.id === sid);
+          const page = beikeVerificationPage(source);
+          if (page) resEl.insertAdjacentHTML("beforeend", beikeVerificationAction(page));
+        }
       }
       showToast(res.ok ? `${SOURCE_LABELS[sid] || sid} 验证通过` : `${SOURCE_LABELS[sid] || sid} 验证未通过`);
     } catch (err) {
-      if (resEl) {
+      if (resEl?.dataset.testSource === sid) {
         resEl.className = "cookie-result is-err";
         resEl.textContent = `验证请求异常：${err.message}`;
       }

@@ -52,10 +52,59 @@ const BLOCK_BODY_MARKERS: &[&str] = &[
 ];
 
 #[derive(Debug)]
+pub struct BlockedReason {
+    message: String,
+    beike_verification_page: Option<String>,
+}
+
+impl BlockedReason {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.message
+    }
+}
+
+impl From<String> for BlockedReason {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            beike_verification_page: None,
+        }
+    }
+}
+
+impl From<&str> for BlockedReason {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl fmt::Display for BlockedReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug)]
 pub enum HttpError {
-    Blocked(String),
+    Blocked(BlockedReason),
     AuthRequired(String),
     Other(String),
+}
+
+impl HttpError {
+    pub(crate) fn beike_captcha(original_url: &str) -> Self {
+        Self::Blocked(BlockedReason {
+            message: "贝壳要求人工安全验证".into(),
+            beike_verification_page: safe_beike_listing_url(original_url),
+        })
+    }
+
+    pub fn beike_verification_page(&self) -> Option<&str> {
+        match self {
+            Self::Blocked(reason) => reason.beike_verification_page.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for HttpError {
@@ -83,6 +132,99 @@ fn is_beike_https(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(is_beike_host)
 }
 
+// Inspect the original authority and path before URL parsing normalizes away
+// explicit ports, empty userinfo, backslashes or dot segments.
+fn https_parts(raw: &str) -> Option<(&str, &str)> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let (scheme, rest) = raw.split_once("://")?;
+    let (host, path) = rest.split(['?', '#']).next()?.split_once('/')?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    Some((host, path))
+}
+
+pub(crate) fn safe_beike_listing_url(raw: &str) -> Option<String> {
+    let (host, path) = https_parts(raw)?;
+    let host = host.to_ascii_lowercase();
+    let (channel, tail) = path.split_once('/')?;
+    let city = match channel {
+        "ershoufang" | "xiaoqu" => host.strip_suffix(".ke.com")?,
+        "zufang" => host.strip_suffix(".zu.ke.com")?,
+        _ => return None,
+    };
+    if !crate::cities::is_beike_city_code(city) || path.contains("//") {
+        return None;
+    }
+    for segment in tail.split('/').filter(|s| !s.is_empty()) {
+        // No query delimiters or double encoding in a listing path. Percent-
+        // encoded UTF-8 search terms are valid and retained in the output.
+        if segment.contains(['&', '+', '=']) {
+            return None;
+        }
+        let (decoded, _) = url::form_urlencoded::parse(segment.as_bytes()).next()?;
+        let stem = decoded.strip_suffix(".html").unwrap_or(&decoded);
+        if stem.is_empty()
+            || !stem
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_~ ·()（）".contains(c))
+        {
+            return None;
+        }
+    }
+    let mut url = Url::parse(raw).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
+}
+
+fn official_beike_captcha(raw: &str) -> bool {
+    https_parts(raw).is_some_and(|(host, path)| {
+        host.eq_ignore_ascii_case("hip.ke.com") && matches!(path, "captcha" | "captcha/")
+    })
+}
+
+fn legacy_beike_captcha_target(error: &str) -> Option<&str> {
+    let details = error
+        .strip_prefix("SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=")?;
+    let details = details.strip_suffix(')').unwrap_or(details);
+    let (status, target) = details.split_once(", url=")?;
+    if !(100..=599).contains(&status.parse::<u16>().ok()?) || !official_beike_captcha(target) {
+        return None;
+    }
+    Some(target)
+}
+
+pub(crate) fn is_legacy_beike_captcha(error: &str) -> bool {
+    legacy_beike_captcha_target(error).is_some()
+}
+
+pub(crate) fn legacy_beike_verification_page(error: &str) -> Option<String> {
+    // Old alerts may truncate the query. Redact those too, but never infer a
+    // link from an incomplete error.
+    if !error.ends_with(')') {
+        return None;
+    }
+    let redirect = Url::parse(legacy_beike_captcha_target(error)?).ok()?;
+    let mut locations = redirect
+        .query_pairs()
+        .filter(|(name, _)| name == "location");
+    let (_, location) = locations.next()?;
+    if locations.next().is_some() {
+        return None;
+    }
+    safe_beike_listing_url(&location)
+}
+
 fn check_beike_status(status: u16) -> Result<(), HttpError> {
     match status {
         401 => Err(HttpError::AuthRequired(
@@ -92,6 +234,67 @@ fn check_beike_status(status: u16) -> Result<(), HttpError> {
         400..=499 => Err(HttpError::Other(format!("贝壳请求失败 (HTTP {status})"))),
         _ => Ok(()),
     }
+}
+
+fn check_response_gate(
+    original: &str,
+    target: &str,
+    status: u16,
+    beike: bool,
+) -> Result<(), HttpError> {
+    // The challenge query may carry private, short-lived data. Never copy it
+    // into telemetry; the original public page is sufficient for a human.
+    if official_beike_captcha(target) {
+        return Err(HttpError::beike_captcha(original));
+    }
+    let lower = target.to_ascii_lowercase();
+    let display_url = if beike {
+        target.split(['?', '#']).next().unwrap_or("")
+    } else {
+        target
+    };
+    if LOGIN_URL_MARKERS.iter().any(|m| lower.contains(m)) {
+        return Err(HttpError::AuthRequired(format!(
+            "平台需要有效登录 Cookie 或登录态已失效 (url={display_url})"
+        )));
+    }
+    if status == 429 || status == 521 || BLOCK_URL_MARKERS.iter().any(|m| lower.contains(m)) {
+        return Err(HttpError::Blocked(
+            format!(
+                "Source gated by anti-bot/CAPTCHA/rate-limit (status={status}, url={display_url})"
+            )
+            .into(),
+        ));
+    }
+    if beike {
+        check_beike_status(status)?;
+    }
+    Ok(())
+}
+
+fn inline_beike_captcha(target: &str, body: &str) -> bool {
+    if !(body.contains("请完成安全验证") || body.contains("请完成人机验证"))
+        || safe_beike_listing_url(target).is_none()
+    {
+        return false;
+    }
+    let doc = scraper::Html::parse_document(body);
+    let title = scraper::Selector::parse("head > title").expect("valid title selector");
+    let verification_title = doc.select(&title).next().is_some_and(|el| {
+        matches!(
+            el.text().collect::<String>().trim(),
+            "安全验证" | "人机验证" | "贝壳安全验证"
+        )
+    });
+    verification_title && doc.root_element().descendants().any(|node| {
+        node.value().as_text().is_some_and(|text| {
+            (text.contains("请完成安全验证") || text.contains("请完成人机验证"))
+                && !node.ancestors().filter_map(scraper::ElementRef::wrap).any(|el| {
+                    matches!(el.value().name(), "script" | "style" | "head" | "template" | "noscript")
+                        || el.value().attr("hidden").is_some()
+                })
+        })
+    })
 }
 
 #[derive(Default)]
@@ -455,23 +658,7 @@ impl PoliteHttpClient {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let final_url = resp.url().to_string();
-                    let final_low = final_url.to_lowercase();
-                    if LOGIN_URL_MARKERS.iter().any(|m| final_low.contains(m)) {
-                        return Err(HttpError::AuthRequired(format!(
-                            "平台需要有效登录 Cookie 或登录态已失效 (url={final_url})"
-                        )));
-                    }
-                    if status == 429
-                        || status == 521
-                        || BLOCK_URL_MARKERS.iter().any(|m| final_low.contains(m))
-                    {
-                        return Err(HttpError::Blocked(format!(
-                            "Source gated by anti-bot/CAPTCHA/rate-limit (status={status}, url={final_url})"
-                        )));
-                    }
-                    if beike {
-                        check_beike_status(status)?;
-                    }
+                    check_response_gate(url, &final_url, status, beike)?;
                     if status >= 500 {
                         last_err = format!("HTTP {status} for {url}");
                     } else {
@@ -487,9 +674,13 @@ impl PoliteHttpClient {
                                 if text.len() < 12000 {
                                     let low_body = text.to_lowercase();
                                     if BLOCK_BODY_MARKERS.iter().any(|m| low_body.contains(m)) {
+                                        if beike && inline_beike_captcha(&final_url, &text) {
+                                            return Err(HttpError::beike_captcha(url));
+                                        }
+                                        let display_url = if beike { url } else { &final_url };
                                         return Err(HttpError::Blocked(format!(
-                                            "Source returned anti-bot/CAPTCHA interstitial (status={status}, url={final_url})"
-                                        )));
+                                            "Source returned anti-bot/CAPTCHA interstitial (status={status}, url={display_url})"
+                                        ).into()));
                                     }
                                 }
                                 return Ok(HttpResponse { status, text });
@@ -523,6 +714,111 @@ impl Default for PoliteHttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_verification_links_only_point_to_public_city_pages() {
+        let sale = "https://fz.ke.com/ershoufang/pg2rs%E7%A6%8F%E5%B7%9E/";
+        assert_eq!(
+            safe_beike_listing_url(&format!("{sale}?token=private#info")).as_deref(),
+            Some(sale)
+        );
+        for page in [
+            "https://fz.zu.ke.com/zufang/FZ123.html",
+            "https://bj.ke.com/xiaoqu/",
+        ] {
+            assert_eq!(safe_beike_listing_url(page).as_deref(), Some(page));
+        }
+        for invalid in [
+            "http://fz.ke.com/ershoufang/",
+            "https://evil@fz.ke.com/ershoufang/",
+            "https://@fz.ke.com/ershoufang/",
+            "https://fz.ke.com:443/ershoufang/",
+            "https://fz.ke.com:444/ershoufang/",
+            "https://fz.ke.com.invalid/ershoufang/",
+            "https://hip.ke.com/ershoufang/",
+            "https://fz.ke.com/api/headerSearch",
+            "https://fz.ke.com/zufang/",
+            "https://fz.zu.ke.com/ershoufang/",
+            "https://fz.ke.com/ershoufang/%2e%2e/api",
+            "https://fz.ke.com/ershoufang/rsabc.../",
+            "https://fz.ke.com/ershoufang/rs%E2%80%A6/",
+            "https://fz.ke.com/ershoufang/%252fapi",
+            "https://fz.ke.com/ershoufang/x%5cy/",
+            "https://fz.ke.com/ershoufang/%00abc",
+            "https://fz.ke.com/ershoufang/%2Fapi",
+            "https://fz.ke.com/ershoufang/%E7%AA",
+        ] {
+            assert_eq!(safe_beike_listing_url(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn official_captcha_carries_public_origin_without_redirect_secrets() {
+        let page = "https://fz.ke.com/ershoufang/c123/";
+        let captcha = "https://hip.ke.com/captcha?location=https%3A%2F%2Ffz.ke.com%2Fershoufang%2Fc123%2F&ext=private";
+        let error =
+            check_response_gate(&format!("{page}?hidden=yes"), captcha, 200, true).unwrap_err();
+        assert_eq!(error.beike_verification_page(), Some(page));
+        assert_eq!(error.to_string(), "SourceBlocked: 贝壳要求人工安全验证");
+        assert!(!format!("{error:?}").contains("private"));
+        let api = check_response_gate("https://fz.ke.com/api/headerSearch", captcha, 200, true)
+            .unwrap_err();
+        assert!(api.beike_verification_page().is_none());
+        for (status, target) in [
+            (429, page),
+            (403, page),
+            (521, page),
+            (200, "https://hip.ke.com.invalid/captcha"),
+            (200, "https://hip.ke.com/other"),
+            (200, "https://example.com/?hint=hip.ke.com/captcha"),
+        ] {
+            assert!(check_response_gate(page, target, status, true)
+                .unwrap_err()
+                .beike_verification_page()
+                .is_none());
+        }
+        let legacy = |target: &str| {
+            format!("SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=200, url={target})")
+        };
+        assert_eq!(
+            legacy_beike_verification_page(&legacy(captcha)).as_deref(),
+            Some(page)
+        );
+        assert!(legacy_beike_verification_page(legacy(captcha).trim_end_matches(')')).is_none());
+        let truncated = format!("{}…", legacy(captcha).trim_end_matches(')'));
+        assert!(is_legacy_beike_captcha(&truncated));
+        assert!(legacy_beike_verification_page(&truncated).is_none());
+        assert!(!is_legacy_beike_captcha(&legacy("https://hip.ke.com.invalid/captcha?ext=test")));
+        for target in [
+            "https://hip.ke.com/captcha?ext=https%3A%2F%2Ffz.ke.com%2Fershoufang%2F",
+            "https://hip.ke.com.invalid/captcha?location=https://fz.ke.com/ershoufang/",
+            "https://hip.ke.com/captcha?location=https://fz.ke.com/api/headerSearch",
+            "https://hip.ke.com/captcha?location=https://fz.ke.com/ershoufang/…",
+            "https://hip.ke.com/captcha?location=https://fz.ke.com/ershoufang/&location=https://evil.com/",
+        ] {
+            assert!(legacy_beike_verification_page(&legacy(target)).is_none());
+        }
+    }
+
+    #[test]
+    fn only_explicit_verification_html_on_a_public_page_offers_a_link() {
+        let html = "<title>安全验证</title><body>请完成安全验证</body>";
+        let page = "https://fz.ke.com/xiaoqu/rsabc/";
+        assert!(inline_beike_captcha(page, html));
+        assert!(!inline_beike_captcha(page, "<title>安全验证</title><script>let label='请完成安全验证'</script>"));
+        assert!(!inline_beike_captcha(
+            page,
+            "<title>房源信息</title><body>请完成安全验证</body>"
+        ));
+        assert!(!inline_beike_captcha(
+            page,
+            "<title>安全验证</title><body>访问受限</body>"
+        ));
+        assert!(!inline_beike_captcha(
+            "https://fz.ke.com/api/headerSearch",
+            html
+        ));
+    }
 
     fn receive(jar: &BeikeCookieProvider, url: &str, fields: &[&str]) {
         let headers: Vec<_> = fields

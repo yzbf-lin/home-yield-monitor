@@ -592,6 +592,47 @@ fn test_telemetry_breakers_half_open_and_persistence() {
 }
 
 #[test]
+fn legacy_beike_gate_links_only_to_the_matching_listing_page() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let paths = AppPaths {
+        root_dir: dir.path().into(),
+        data_dir: dir.path().into(),
+        db_path: dir.path().join("legacy.db"),
+        log_dir: dir.path().join("logs"),
+        frontend_dir: dir.path().join("frontend"),
+        exe_path: dir.path().join("home-viewer.exe"),
+    };
+    let db = Database::open(&paths.db_path).unwrap();
+    let community = db.create_community(make_comm()).unwrap();
+    let at = "2026-12-08 09:47:33";
+    let origin = format!("https://fz.zu.ke.com/zufang/rt200600000001rs{}/", "%E9%BE%99".repeat(7));
+    let mut redirect = url::Url::parse("https://hip.ke.com/captcha").unwrap();
+    redirect.query_pairs_mut().append_pair("location", &origin).append_pair("ext", "transient");
+    let full = format!("SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=200, url={redirect})");
+    assert!(full.chars().count() > 220);
+    let short = format!("{}…", full.chars().take(220).collect::<String>());
+    let snapshot = json!({"rent_fetch":{"attempts":[{"source":"beike","status":"blocked","error":full}]}});
+    let conn = rusqlite::Connection::open(&paths.db_path).unwrap();
+    conn.execute(
+        "INSERT INTO daily_snapshots (community_id, snapshot_date, fetched_at, source_meta_json) VALUES (?1,'2026-12-08',?2,?3)",
+        rusqlite::params![community.id.unwrap(), at, snapshot.to_string()],
+    ).unwrap();
+    let mut telemetry = json!({"entries":{"beike":{"source_id":"beike","state":"circuit_open",
+        "last_error_at":at,"last_error":short}}, "updated_at":at, "alerts":[]});
+    let recovered = |value: &serde_json::Value| {
+        db.set_setting("source_health_telemetry", &value.to_string()).unwrap();
+        HomeViewerService::from_db(db.clone(), paths.clone()).sources.telemetry.get_entry_json("beike")
+    };
+    assert_eq!(recovered(&telemetry)["verification_page"], origin);
+    telemetry["entries"]["beike"]["last_error_at"] = json!("2026-12-08 09:46:00");
+    assert!(recovered(&telemetry)["verification_page"].is_null());
+    telemetry["entries"]["beike"]["last_error_at"] = json!(at);
+    telemetry["entries"]["beike"]["verification_page"] = serde_json::Value::Null;
+    assert!(recovered(&telemetry)["verification_page"].is_null());
+}
+
+#[test]
 fn test_cross_source_dedup_and_single_source_isolation() {
     let mut comm = make_comm();
     comm.min_area = Some(60.0);

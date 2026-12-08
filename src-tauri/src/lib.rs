@@ -507,29 +507,36 @@ fn window_toggle_pin(window: tauri::WebviewWindow) -> Result<bool, String> {
 
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    let url = url::Url::parse(&url).map_err(|_| "无效的网页地址".to_string())?;
+    if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
         return Err("仅允许打开 HTTP/HTTPS 链接".to_string());
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let address: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
+        // Pass the URL as one document to the registered browser. It may contain
+        // percent-encoded Chinese or query parameters and is never a shell command.
+        let result = unsafe {
+            ShellExecuteW(null_mut(), null(), address.as_ptr(), null(), null(), SW_SHOWNORMAL)
+        } as isize;
+        if result <= 32 {
+            return Err(format!("无法打开系统浏览器（Windows 错误 {result}）"));
+        }
     }
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(&url)
+            .arg(url.as_str())
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(&url)
+            .arg(url.as_str())
             .spawn()
             .map_err(|e| e.to_string())?;
     }

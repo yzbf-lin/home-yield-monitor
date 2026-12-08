@@ -2,13 +2,16 @@ use crate::analytics::{
     filter_and_flag_listings, matches_community, median_of, norm_name, round_digits,
 };
 use crate::anjuke::AnjukeCollector;
-use crate::beike::BeikeCollector;
+use crate::beike::{BeikeCollector, BEIKE_CIRCUIT_OPEN};
 use crate::cities::{count_cities_for_source, resolve_city, CityInfo};
 use crate::config::now_iso;
 use crate::fang::FangCollector;
 use crate::fc917::Fc917Collector;
 use crate::five_i_five_j::FiveIFiveJCollector;
-use crate::http_client::{HttpError, PoliteHttpClient};
+use crate::http_client::{
+    is_legacy_beike_captcha, legacy_beike_verification_page, safe_beike_listing_url, HttpError,
+    PoliteHttpClient,
+};
 use crate::lianjia::LianjiaCollector;
 use crate::models::{BenchmarkInfo, Community, LianjiaSupplyInfo, ListingRecord};
 use crate::wuba::WubaCollector;
@@ -211,6 +214,8 @@ struct SourceHealthEntry {
     #[serde(default)]
     last_error: String,
     #[serde(default)]
+    verification_page: Option<String>,
+    #[serde(default)]
     breaker_reason: String,
     #[serde(default)]
     cooldown_until_epoch: Option<i64>,
@@ -236,6 +241,7 @@ impl SourceHealthEntry {
             last_ok_at: String::new(),
             last_error_at: String::new(),
             last_error: String::new(),
+            verification_page: None,
             breaker_reason: String::new(),
             cooldown_until_epoch: None,
         }
@@ -275,7 +281,7 @@ impl SourceHealthEntry {
     fn to_json(&self, now_epoch: i64) -> Value {
         let eff_state = self.effective_state(now_epoch);
         let rem = self.cooldown_remaining_secs(now_epoch);
-        json!({
+        let mut entry = json!({
             "source_id": self.source_id,
             "name": source_display_name(&self.source_id),
             "state": eff_state,
@@ -294,7 +300,13 @@ impl SourceHealthEntry {
             "breaker_reason": self.breaker_reason,
             "cooldown_until_epoch": self.cooldown_until_epoch,
             "cooldown_remaining_secs": rem,
-        })
+        });
+        if self.source_id == "beike" && matches!(eff_state.as_str(), "circuit_open" | "half_open") {
+            if let Some(page) = &self.verification_page {
+                entry["verification_page"] = json!(page);
+            }
+        }
+        entry
     }
 }
 
@@ -306,6 +318,22 @@ pub struct SourceAlert {
     pub level: String,
     pub kind: String,
     pub message: String,
+}
+
+impl SourceAlert {
+    fn blocked(source_id: &str, timestamp: &str) -> Self {
+        Self {
+            timestamp: timestamp.to_string(),
+            source_id: source_id.to_string(),
+            source_name: source_display_name(source_id).to_string(),
+            level: "error".to_string(),
+            kind: "blocked".to_string(),
+            message: format!(
+                "{} 触发风控/验证码已自动熔断（冷却 30 分钟），其余数据源不受影响",
+                source_display_name(source_id)
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -406,6 +434,7 @@ impl SourceHealthRegistry {
             (entry.avg_latency_ms * 3 + elapsed_ms) / 4
         };
         entry.consecutive_errors = 0;
+        entry.verification_page = None;
         entry.last_ok_at = ts.clone();
 
         if matched_n > 0 {
@@ -468,6 +497,13 @@ impl SourceHealthRegistry {
             .or_insert_with(|| SourceHealthEntry::new(source_id));
 
         let was_half_open = entry.state == "half_open";
+        // A local short-circuit is the same incident, not a new HTTP response.
+        if source_id == "beike"
+            && (entry.state == "circuit_open" || was_half_open)
+            && matches!(err, HttpError::Blocked(reason) if reason.as_str() == BEIKE_CIRCUIT_OPEN)
+        {
+            return SourceAlert::blocked(source_id, &entry.last_error_at);
+        }
         entry.total_requests += 1;
         if elapsed_ms > 0 {
             entry.avg_latency_ms = if entry.avg_latency_ms == 0 {
@@ -478,6 +514,11 @@ impl SourceHealthRegistry {
         }
         entry.last_error_at = ts.clone();
         entry.last_error = truncate_err(&err.to_string(), 220);
+        entry.verification_page = if source_id == "beike" {
+            err.beike_verification_page().map(str::to_owned)
+        } else {
+            None
+        };
 
         let alert = match err {
             HttpError::AuthRequired(_) => {
@@ -502,17 +543,7 @@ impl SourceHealthRegistry {
                 entry.state = "circuit_open".to_string();
                 entry.cooldown_until_epoch = Some(now_ep + BLOCKED_COOLDOWN_SECS);
                 entry.breaker_reason = "触发风控/验证码，已自动熔断并冷却 30 分钟".to_string();
-                SourceAlert {
-                    timestamp: ts.clone(),
-                    source_id: source_id.to_string(),
-                    source_name: source_display_name(source_id).to_string(),
-                    level: "error".to_string(),
-                    kind: "blocked".to_string(),
-                    message: format!(
-                        "{} 触发风控/验证码已自动熔断（冷却 30 分钟），其余数据源不受影响",
-                        source_display_name(source_id)
-                    ),
-                }
+                SourceAlert::blocked(source_id, &ts)
             }
             HttpError::Other(_) => {
                 entry.error_count += 1;
@@ -572,6 +603,7 @@ impl SourceHealthRegistry {
         if entry.state == "healthy" {
             entry.state = "degraded".to_string();
         }
+        entry.verification_page = None;
         entry.breaker_reason = reason.to_string();
         let alert = SourceAlert {
             timestamp: ts.clone(),
@@ -591,6 +623,7 @@ impl SourceHealthRegistry {
         let mut st = self.lock_state();
         if let Some(entry) = st.entries.get_mut(source_id) {
             entry.state = "healthy".to_string();
+            entry.verification_page = None;
             entry.consecutive_errors = 0;
             entry.consecutive_empty = 0;
             entry.cooldown_until_epoch = None;
@@ -611,6 +644,7 @@ impl SourceHealthRegistry {
         } else {
             for entry in st.entries.values_mut() {
                 entry.state = "healthy".to_string();
+                entry.verification_page = None;
                 entry.consecutive_errors = 0;
                 entry.consecutive_empty = 0;
                 entry.cooldown_until_epoch = None;
@@ -671,7 +705,37 @@ impl SourceHealthRegistry {
     }
 
     pub(crate) fn load_json(&self, val: &Value) {
-        if let Ok(mut parsed) = serde_json::from_value::<TelemetryState>(val.clone()) {
+        let mut saved = val.clone();
+        if let Some(entries) = saved.get_mut("entries").and_then(Value::as_object_mut) {
+            for (id, row) in entries {
+                let Some(entry) = row.as_object_mut() else {
+                    continue;
+                };
+                if id != "beike" || entry.get("source_id").and_then(Value::as_str) != Some("beike") {
+                    entry.remove("verification_page");
+                    continue;
+                }
+                let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+                let last_error = field("last_error");
+                let page = if matches!(field("state"), "circuit_open" | "half_open") {
+                    match entry.get("verification_page") {
+                        Some(value) => value.as_str().and_then(safe_beike_listing_url),
+                        None if field("last_ok_at").is_empty()
+                            || field("last_ok_at") < field("last_error_at") => {
+                            legacy_beike_verification_page(last_error)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if is_legacy_beike_captcha(last_error) {
+                    entry.insert("last_error".into(), json!("SourceBlocked: 贝壳要求人工安全验证"));
+                }
+                entry.insert("verification_page".into(), json!(page));
+            }
+        }
+        if let Ok(mut parsed) = serde_json::from_value::<TelemetryState>(saved) {
             for &id in ALL_TRACKED_SOURCES {
                 parsed
                     .entries
@@ -690,6 +754,76 @@ fn truncate_err(s: &str, max_chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod verification_page_tests {
+    use super::*;
+
+    const LISTING: &str = "https://fz.ke.com/ershoufang/c123/";
+    const OLD_ERROR: &str = "SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=200, url=https://hip.ke.com/captcha?ext=ignored&location=https%3A%2F%2Ffz.ke.com%2Fershoufang%2Fc123%2F)";
+
+    #[test]
+    fn captcha_link_survives_cooldown_and_reload_until_the_next_result() {
+        let telemetry = SourceHealthRegistry::new();
+        let captcha = HttpError::beike_captcha(LISTING);
+        telemetry.record_error("beike", &captcha, 1);
+        let initial = telemetry.get_entry_json("beike");
+        assert_eq!(initial["verification_page"], LISTING);
+        telemetry.record_error("beike", &HttpError::Blocked(BEIKE_CIRCUIT_OPEN.into()), 0);
+        assert_eq!(telemetry.get_entry_json("beike"), initial);
+
+        let restored = SourceHealthRegistry::new();
+        restored.load_json(&telemetry.export_json());
+        restored.set_cooldown_for_test("beike", 1, "过期");
+        assert_eq!(restored.can_attempt("beike"), Ok(true));
+        assert_eq!(restored.get_entry_json("beike")["verification_page"], LISTING);
+        restored.record_success("beike", 0, 1);
+        assert!(restored.get_entry_json("beike")["verification_page"].is_null());
+
+        telemetry.record_error("beike", &HttpError::Blocked("HTTP 429".into()), 1);
+        assert!(telemetry.get_entry_json("beike")["verification_page"].is_null());
+        telemetry.record_error("beike", &captcha, 1);
+        telemetry.reset_source_state("beike");
+        assert!(telemetry.export_json()["entries"]["beike"]["verification_page"].is_null());
+        telemetry.record_error("fang", &captcha, 1);
+        assert!(telemetry.get_entry_json("fang")["verification_page"].is_null());
+    }
+
+    #[test]
+    fn legacy_telemetry_load_validates_links_and_discards_stale_metadata() {
+        let telemetry = SourceHealthRegistry::new();
+        let mut saved = json!({
+            "entries": {"beike": {"source_id":"beike", "state":"circuit_open", "last_error": OLD_ERROR}},
+            "alerts": [],
+            "updated_at": ""
+        });
+        telemetry.load_json(&saved);
+        assert_eq!(telemetry.get_entry_json("beike")["verification_page"], LISTING);
+        assert!(!telemetry.export_json().to_string().contains("ext=ignored"));
+        saved["entries"]["beike"]["last_error_at"] = json!("2026-12-01T10:00:00");
+        saved["entries"]["beike"]["last_ok_at"] = json!("2026-12-01T10:01:00");
+        telemetry.load_json(&saved);
+        assert!(telemetry.get_entry_json("beike")["verification_page"].is_null());
+        for invalid in [json!("https://example.org/ershoufang/"), json!(123), Value::Null] {
+            saved["entries"]["beike"]["verification_page"] = invalid;
+            telemetry.load_json(&saved);
+            let info = telemetry.get_entry_json("beike");
+            assert_eq!(info["state"], "circuit_open");
+            assert!(info["verification_page"].is_null());
+        }
+        saved["entries"]["beike"]["verification_page"] = json!(LISTING);
+        saved["entries"]["beike"]["state"] = json!("healthy");
+        telemetry.load_json(&saved);
+        assert!(telemetry.get_entry_json("beike")["verification_page"].is_null());
+
+        let truncated = "SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=200, url=https://hip.ke.com/captcha?ext=ignored…";
+        saved["entries"]["beike"]["last_error"] = json!(truncated);
+        saved["entries"]["fang"] = json!({"source_id": "fang", "state": "healthy", "last_error": "503"});
+        telemetry.load_json(&saved);
+        assert!(!telemetry.get_entry_json("beike")["last_error"].as_str().unwrap().contains("ext="));
+        assert_eq!(telemetry.get_entry_json("fang")["last_error"], "503");
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

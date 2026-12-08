@@ -77,6 +77,10 @@ static CITY_REGISTRY: LazyLock<HashMap<String, CityInfo>> = LazyLock::new(|| {
         .collect()
 });
 
+pub(crate) fn is_beike_city_code(code: &str) -> bool {
+    CITY_REGISTRY.values().any(|city| city.lianjia_code.as_deref() == Some(code))
+}
+
 pub fn count_cities_for_source(source_id: &str) -> usize {
     CITY_REGISTRY
         .values()

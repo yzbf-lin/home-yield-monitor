@@ -234,9 +234,30 @@ impl HomeViewerService {
     fn load_persisted_telemetry(&self) {
         if let Ok(Some(raw)) = self.db.get_setting(SETTING_SOURCE_TELEMETRY) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                self.sources.telemetry.load_json(&val);
+                self.restore_source_telemetry(val);
             }
         }
+    }
+
+    fn restore_source_telemetry(&self, mut val: Value) {
+        let entry = &val["entries"]["beike"];
+        if entry.get("verification_page").is_none()
+            && matches!(entry["state"].as_str(), Some("circuit_open" | "half_open"))
+        {
+            if let (Some(at), Some(prefix)) = (
+                entry["last_error_at"].as_str(),
+                entry["last_error"].as_str().and_then(|s| s.strip_suffix('…')),
+            ) {
+                if entry["last_ok_at"].as_str().unwrap_or("") < at
+                    && crate::http_client::is_legacy_beike_captcha(prefix)
+                {
+                    if let Ok(Some(page)) = self.db.legacy_beike_page_at(at, prefix) {
+                        val["entries"]["beike"]["verification_page"] = json!(page);
+                    }
+                }
+            }
+        }
+        self.sources.telemetry.load_json(&val);
     }
 
     pub fn recover_stale_sync_runs(&self, policy: SyncRecoveryPolicy) -> Result<Vec<i64>> {
@@ -273,7 +294,7 @@ impl HomeViewerService {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if !db_ts.is_empty() && db_ts > mem_ts {
-            self.sources.telemetry.load_json(&val);
+            self.restore_source_telemetry(val);
         }
     }
 

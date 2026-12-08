@@ -1211,6 +1211,33 @@ impl Database {
         Ok(out)
     }
 
+    /// Older telemetry truncated the redirect. Only use a snapshot from the same
+    /// instant and matching error; ambiguous or absent matches have no link.
+    pub(crate) fn legacy_beike_page_at(&self, at: &str, error_prefix: &str) -> Result<Option<String>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare("SELECT source_meta_json FROM daily_snapshots WHERE fetched_at = ?1")?;
+        let rows = stmt.query_map([at], |r| r.get::<_, String>(0))?;
+        let mut pages = HashSet::new();
+        for row in rows {
+            let Ok(meta) = serde_json::from_str::<Value>(&row?) else { continue };
+            for channel in ["rent_fetch", "sale_fetch"] {
+                let Some(attempts) = meta[channel]["attempts"].as_array() else { continue };
+                for attempt in attempts {
+                    if attempt["source"] != "beike" || attempt["status"] != "blocked" {
+                        continue;
+                    }
+                    let Some(error) = attempt["error"].as_str().filter(|s| s.starts_with(error_prefix)) else {
+                        continue;
+                    };
+                    if let Some(page) = crate::http_client::legacy_beike_verification_page(error) {
+                        pages.insert(page);
+                    }
+                }
+            }
+        }
+        Ok(if pages.len() == 1 { pages.into_iter().next() } else { None })
+    }
+
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.connect()?;
         conn.query_row(

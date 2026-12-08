@@ -357,6 +357,7 @@ pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
 const ACCESS_READY: u8 = 0;
 const ACCESS_LOGIN_REQUIRED: u8 = 1;
 const ACCESS_BLOCKED: u8 = 2;
+pub(crate) const BEIKE_CIRCUIT_OPEN: &str = "贝壳已要求安全验证，采集已停止";
 
 fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<String> {
     let base = format!("https://{code}.ke.com/ershoufang/");
@@ -402,7 +403,7 @@ impl BeikeCollector {
 
     fn check_access(&self) -> Result<(), HttpError> {
         match self.access_state.load(Ordering::Relaxed) {
-            ACCESS_BLOCKED => Err(HttpError::Blocked("贝壳已要求安全验证，采集已停止".into())),
+            ACCESS_BLOCKED => Err(HttpError::Blocked(BEIKE_CIRCUIT_OPEN.into())),
             ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired("贝壳已要求登录，请更新登录会话".into())),
             _ => Ok(()),
         }
