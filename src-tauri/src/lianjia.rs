@@ -1,11 +1,11 @@
 use crate::cities::CityInfo;
-use crate::fang::percent_encode_utf8;
 use crate::http_client::PoliteHttpClient;
 use crate::models::LianjiaSupplyInfo;
+use crate::parse_util::percent_encode_utf8;
 use serde_json::Value;
 use std::sync::Arc;
 
-pub struct LianjiaCollector {
+pub(crate) struct LianjiaCollector {
     http: Arc<PoliteHttpClient>,
 }
 
@@ -101,7 +101,6 @@ impl LianjiaCollector {
         let kw_q = percent_encode_utf8(keyword.trim());
 
         let lj = self.query_host("lianjia.com", "lianjia", lj_code, lj_city_id, &kw_q);
-        // Supplement from Beike (ke.com) when Lianjia has no match or misses sale/deal counts
         let need_ke = match &lj {
             None => true,
             Some(info) => info.sale_count.is_none() && info.deal_count.is_none(),

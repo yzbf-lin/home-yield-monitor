@@ -1,6 +1,8 @@
 use crate::config::now_iso;
 use crate::models::{Community, DailySnapshot, ListingRecord, SyncRunRecord};
+use crate::service::{parse_int_vec, parse_opt_f64, parse_str_vec};
 use anyhow::{Context, Result};
+use chrono::{Local, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -164,6 +166,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL
 );
 "#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncRecoveryPolicy {
+    StaleOnly,
+    InterruptInteractiveAndStale,
+}
 
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -362,39 +370,6 @@ impl Database {
             return Ok(None);
         };
 
-        let parse_opt_f64 = |v: &Value| -> Option<f64> {
-            match v {
-                Value::Null => None,
-                Value::Number(n) => n.as_f64(),
-                Value::String(s) if s.trim().is_empty() => None,
-                Value::String(s) => s.trim().parse::<f64>().ok(),
-                _ => None,
-            }
-        };
-        let parse_str_list = |v: &Value| -> Vec<String> {
-            match v {
-                Value::Array(arr) => arr
-                    .iter()
-                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .collect(),
-                _ => Vec::new(),
-            }
-        };
-        let parse_int_list = |v: &Value| -> Vec<i32> {
-            match v {
-                Value::Array(arr) => arr
-                    .iter()
-                    .filter_map(|x| {
-                        x.as_i64()
-                            .map(|n| n as i32)
-                            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            }
-        };
-
         if let Some(v) = fields.get("display_name").and_then(|x| x.as_str()) {
             comm.display_name = v.to_string();
         }
@@ -420,42 +395,42 @@ impl Database {
             comm.source_preference = v.trim().to_string();
         }
         if let Some(v) = fields.get("match_keywords") {
-            comm.match_keywords = parse_str_list(v);
+            comm.match_keywords = parse_str_vec(Some(v)).unwrap_or_default();
         }
         if let Some(v) = fields.get("exclude_keywords") {
-            comm.exclude_keywords = parse_str_list(v);
+            comm.exclude_keywords = parse_str_vec(Some(v)).unwrap_or_default();
         }
         if let Some(v) = fields.get("property_segment").and_then(|x| x.as_str()) {
             comm.property_segment = v.to_string();
         }
         if let Some(v) = fields.get("min_area") {
-            comm.min_area = parse_opt_f64(v);
+            comm.min_area = parse_opt_f64(Some(v));
         }
         if let Some(v) = fields.get("max_area") {
-            comm.max_area = parse_opt_f64(v);
+            comm.max_area = parse_opt_f64(Some(v));
         }
         if let Some(v) = fields.get("room_counts") {
-            comm.room_counts = parse_int_list(v);
+            comm.room_counts = parse_int_vec(Some(v)).unwrap_or_default();
         }
         if let Some(v) = fields.get("title_include_keywords") {
-            comm.title_include_keywords = parse_str_list(v);
+            comm.title_include_keywords = parse_str_vec(Some(v)).unwrap_or_default();
         }
         if let Some(v) = fields.get("title_exclude_keywords") {
-            comm.title_exclude_keywords = parse_str_list(v);
+            comm.title_exclude_keywords = parse_str_vec(Some(v)).unwrap_or_default();
         }
         if let Some(v) = fields.get("dedup_similar").and_then(|x| x.as_bool()) {
             comm.dedup_similar = v;
         }
-        if let Some(v) = fields.get("sale_discount_pct").and_then(parse_opt_f64) {
+        if let Some(v) = parse_opt_f64(fields.get("sale_discount_pct")) {
             comm.sale_discount_pct = v;
         }
-        if let Some(v) = fields.get("vacancy_months").and_then(parse_opt_f64) {
+        if let Some(v) = parse_opt_f64(fields.get("vacancy_months")) {
             comm.vacancy_months = v;
         }
-        if let Some(v) = fields.get("annual_holding_cost_sqm").and_then(parse_opt_f64) {
+        if let Some(v) = parse_opt_f64(fields.get("annual_holding_cost_sqm")) {
             comm.annual_holding_cost_sqm = v;
         }
-        if let Some(v) = fields.get("tx_cost_pct").and_then(parse_opt_f64) {
+        if let Some(v) = parse_opt_f64(fields.get("tx_cost_pct")) {
             comm.tx_cost_pct = v;
         }
         if let Some(v) = fields.get("enabled").and_then(|x| x.as_bool()) {
@@ -849,8 +824,11 @@ impl Database {
         let mut sql = String::from(
             "SELECT * FROM listing_records WHERE community_id = ?1 AND snapshot_date = ?2",
         );
-        let filter_type = matches!(listing_type, Some("sale") | Some("rent"));
-        if filter_type {
+        let filter_type = match listing_type {
+            Some(lt @ ("sale" | "rent")) => Some(lt),
+            _ => None,
+        };
+        if filter_type.is_some() {
             sql.push_str(" AND listing_type = ?3");
         }
         if !include_excluded {
@@ -886,8 +864,8 @@ impl Database {
         };
 
         let mut out = Vec::new();
-        if filter_type {
-            let rows = stmt.query_map(params![community_id, target_date, listing_type.unwrap()], mapper)?;
+        if let Some(lt) = filter_type {
+            let rows = stmt.query_map(params![community_id, target_date, lt], mapper)?;
             for r in rows {
                 out.push(r?);
             }
@@ -902,11 +880,124 @@ impl Database {
 
     pub fn start_sync_run(&self, trigger_type: &str, total_communities: usize) -> Result<i64> {
         let conn = self.connect()?;
+        let started_at = now_iso();
+        let meta = json!({
+            "pid": std::process::id(),
+            "heartbeat_at": started_at,
+        });
         conn.execute(
-            "INSERT INTO sync_runs (started_at, trigger_type, total_communities, status) VALUES (?1, ?2, ?3, 'running')",
-            params![now_iso(), trigger_type, total_communities as i64],
+            "INSERT INTO sync_runs (started_at, trigger_type, total_communities, status, summary_json) VALUES (?1, ?2, ?3, 'running', ?4)",
+            params![
+                started_at,
+                trigger_type,
+                total_communities as i64,
+                serde_json::to_string(&meta)?
+            ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    pub fn update_sync_run_progress(
+        &self,
+        run_id: i64,
+        succeeded: usize,
+        failed: usize,
+    ) -> Result<()> {
+        let conn = self.connect()?;
+        let meta = json!({
+            "pid": std::process::id(),
+            "heartbeat_at": now_iso(),
+        });
+        conn.execute(
+            "UPDATE sync_runs SET succeeded = ?1, failed = ?2, summary_json = ?3 WHERE id = ?4 AND status = 'running'",
+            params![
+                succeeded as i64,
+                failed as i64,
+                serde_json::to_string(&meta)?,
+                run_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn recover_interrupted_sync_runs(
+        &self,
+        policy: SyncRecoveryPolicy,
+        stale_minutes: i64,
+    ) -> Result<Vec<i64>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, trigger_type, started_at, summary_json FROM sync_runs WHERE status = 'running' ORDER BY id ASC",
+        )?;
+        let candidates: Vec<(i64, String, String, Option<String>)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let now_dt = Local::now().naive_local();
+        let threshold_secs = stale_minutes.max(1) * 60;
+        let mut stale_ids: Vec<i64> = Vec::new();
+
+        for (id, trigger_type, started_at, summary_raw) in candidates {
+            let is_interactive = matches!(
+                trigger_type.as_str(),
+                "desktop" | "desktop_startup" | "web" | "web_startup"
+            );
+            let mut is_stale =
+                policy == SyncRecoveryPolicy::InterruptInteractiveAndStale && is_interactive;
+            if !is_stale {
+                let hb = summary_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|v| {
+                        v.get("heartbeat_at")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                    });
+                let ts_str = hb.as_deref().unwrap_or(started_at.as_str());
+                let parsed = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%d %H:%M:%S")
+                    .or_else(|_| NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H:%M:%S"));
+                match parsed {
+                    Ok(dt) => {
+                        let age_secs = now_dt.signed_duration_since(dt).num_seconds();
+                        if age_secs >= threshold_secs {
+                            is_stale = true;
+                        }
+                    }
+                    Err(_) => {
+                        is_stale = true;
+                    }
+                }
+            }
+            if is_stale {
+                stale_ids.push(id);
+            }
+        }
+
+        if stale_ids.is_empty() {
+            return Ok(stale_ids);
+        }
+
+        let recovered_at = now_iso();
+        for id in &stale_ids {
+            conn.execute(
+                "UPDATE sync_runs SET status = 'interrupted', finished_at = COALESCE(finished_at, ?1) WHERE id = ?2 AND status = 'running'",
+                params![recovered_at, id],
+            )?;
+        }
+        Ok(stale_ids)
     }
 
     pub fn finish_sync_run(

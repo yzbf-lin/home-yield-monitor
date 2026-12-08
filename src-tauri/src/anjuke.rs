@@ -1,84 +1,28 @@
 use crate::analytics::round_digits;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::fang::percent_encode_utf8;
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::parse_util::{
+    abs_url, clean_text, elem_text, extract_balanced_json_after, parse_float, percent_encode_utf8,
+    pick_best_candidate, sel, RE_AREA, RE_ROOMS,
+};
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+use scraper::Html;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_ROOMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\d*厅?\d*卫?)").unwrap());
-static RE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|m²|平方米|平米|平)").unwrap());
-static RE_COMM_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/community/(\d+)/").unwrap());
-static RE_COMM_PRICE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{3,6})\s*元/㎡").unwrap());
-static RE_COMM_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})\s*建").unwrap());
-static RE_COMM_SALE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+)\s*套在售").unwrap());
-static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北]{1,4}$").unwrap());
-static RE_SALE_ID: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"/(?:sale|ershoufang)/([A-Za-z]?\d+)(?:x\.shtml|/)").unwrap());
-static RE_ALT_COMM: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(.+?)(?:\d+\s*(?:室|厅|卫|㎡|m²)|\d+(?:\.\d+)?万)").unwrap());
+static RE_COMM_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/community/(\d+)/").unwrap());
+static RE_COMM_PRICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{3,6})\s*元/㎡").unwrap());
+static RE_COMM_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{4})\s*建").unwrap());
+static RE_COMM_SALE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*套在售").unwrap());
+static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北]{1,4}$").unwrap());
+static RE_SALE_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(?:sale|ershoufang)/([A-Za-z]?\d+)(?:x\.shtml|/)").unwrap());
+static RE_ALT_COMM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.+?)(?:\d+\s*(?:室|厅|卫|㎡|m²)|\d+(?:\.\d+)?万)").unwrap());
 
-fn clean_text(text: &str) -> String {
-    RE_WS.replace_all(text, " ").trim().to_string()
-}
-
-fn elem_text(el: ElementRef<'_>, sep: &str) -> String {
-    let joined: String = el.text().collect::<Vec<_>>().join(sep);
-    clean_text(&joined)
-}
-
-fn sel(s: &str) -> Selector {
-    Selector::parse(s).unwrap()
-}
-
-/// Extract the balanced JSON object assigned to `window.SSR_DATA = {...}`.
-fn extract_ssr_data_json(html: &str) -> Option<&str> {
-    let marker = "window.SSR_DATA";
-    let start_pos = html.find(marker)?;
-    let after = &html[start_pos + marker.len()..];
-    let brace_rel = after.find('{')?;
-    let bytes = after[brace_rel..].as_bytes();
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut escaped = false;
-
-    for (i, &b) in bytes.iter().enumerate() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_str = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&after[brace_rel..=brace_rel + i]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Parse 58/Anjuke unified mobile SSR secondhand sale cards (`li.item-wrap`).
-/// Works identically for `https://m.anjuke.com/{code}/sale/?q={kw}` and
-/// `https://m.58.com/{code}/ershoufang/?q={kw}`.
 pub fn parse_58_anjuke_sale_page(
     html: &str,
     source_tag: &str,
@@ -94,46 +38,34 @@ pub fn parse_58_anjuke_sale_page(
     };
 
     let doc = Html::parse_document(main_html);
-    let li_sel = sel("li.item-wrap");
-    let a_sel = sel("a[href]");
-    let img_sel = sel("img[alt]");
-    let title_sel = sel("span.content-title");
-    let desc_sel = sel("div.desc-wrap-community span.content-desc");
-    let price_sel = sel("span.content-price");
-    let avg_sel = sel("span.house-avg-price");
-
+    let origin = format!("https://{base_host}");
     let now = now_iso();
     let mut seen = HashSet::new();
     let mut records = Vec::new();
 
-    for li in doc.select(&li_sel) {
-        let Some(a) = li.select(&a_sel).next() else {
+    for li in doc.select(sel!("li.item-wrap")) {
+        let Some(a) = li.select(sel!("a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("").trim();
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with("//") {
-            format!("https:{href}")
-        } else if href.starts_with('/') {
-            format!("https://{base_host}{href}")
-        } else {
+        if !(href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/')) {
             continue;
-        };
-        if !abs_url.contains("/sale/") && !abs_url.contains("/ershoufang/") {
+        }
+        let url = abs_url(href, &origin);
+        if !url.contains("/sale/") && !url.contains("/ershoufang/") {
             continue;
         }
         let raw_id = RE_SALE_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| c[1].to_string())
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
         let lid = format!("{id_prefix}{raw_id}");
         if !seen.insert(lid.clone()) {
             continue;
         }
 
         let title = li
-            .select(&title_sel)
+            .select(sel!("span.content-title"))
             .next()
             .map(|e| elem_text(e, ""))
             .unwrap_or_default();
@@ -142,7 +74,7 @@ pub fn parse_58_anjuke_sale_page(
         }
 
         let alt_text = li
-            .select(&img_sel)
+            .select(sel!("img[alt]"))
             .next()
             .and_then(|e| e.value().attr("alt"))
             .map(clean_text)
@@ -165,7 +97,7 @@ pub fn parse_58_anjuke_sale_page(
         let mut rooms = String::new();
         let mut area_sqm: Option<f64> = None;
         let mut orientation = String::new();
-        for d in li.select(&desc_sel) {
+        for d in li.select(sel!("div.desc-wrap-community span.content-desc")) {
             let part = elem_text(d, "");
             if part.is_empty() {
                 continue;
@@ -192,14 +124,14 @@ pub fn parse_58_anjuke_sale_page(
             }
         }
 
-        let total_price_wan = li.select(&price_sel).next().and_then(|e| {
-            let txt = elem_text(e, "");
-            RE_FLOAT.captures(&txt).and_then(|c| c[1].parse::<f64>().ok())
-        });
-        let mut unit_price_sqm = li.select(&avg_sel).next().and_then(|e| {
-            let txt = elem_text(e, "");
-            RE_FLOAT.captures(&txt).and_then(|c| c[1].parse::<f64>().ok())
-        });
+        let total_price_wan = li
+            .select(sel!("span.content-price"))
+            .next()
+            .and_then(|e| parse_float(&elem_text(e, "")));
+        let mut unit_price_sqm = li
+            .select(sel!("span.house-avg-price"))
+            .next()
+            .and_then(|e| parse_float(&elem_text(e, "")));
         if unit_price_sqm.is_none() {
             if let (Some(tp), Some(ar)) = (total_price_wan, area_sqm) {
                 if ar > 0.0 {
@@ -213,10 +145,6 @@ pub fn parse_58_anjuke_sale_page(
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: source_tag.to_string(),
             source_listing_id: lid,
@@ -225,15 +153,12 @@ pub fn parse_58_anjuke_sale_page(
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
     records
@@ -250,7 +175,7 @@ pub fn parse_anjuke_rent_page_with_source(
     id_prefix: &str,
     base_host: &str,
 ) -> Vec<ListingRecord> {
-    let Some(json_str) = extract_ssr_data_json(html) else {
+    let Some(json_str) = extract_balanced_json_after(html, "window.SSR_DATA") else {
         return Vec::new();
     };
     let Ok(root) = serde_json::from_str::<Value>(json_str) else {
@@ -304,7 +229,7 @@ pub fn parse_anjuke_rent_page_with_source(
         }
         let monthly_rent = item.get("price").and_then(|v| match v {
             Value::Number(n) => n.as_f64(),
-            Value::String(s) => RE_FLOAT.captures(s).and_then(|c| c[1].parse::<f64>().ok()),
+            Value::String(s) => parse_float(s),
             _ => None,
         });
 
@@ -362,27 +287,21 @@ pub fn parse_anjuke_rent_page_with_source(
         let url = format!("https://{base_host}/{city_code}/rent/{id_str}-3/");
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: source_tag.to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
             orientation,
             rent_mode,
-            is_outlier: false,
             excluded_reason,
             url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -391,13 +310,11 @@ pub fn parse_anjuke_rent_page_with_source(
 
 pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
     let doc = Html::parse_document(html);
-    let card_sel = sel("a.c-li-item[href*='/community/']");
-    let img_sel = sel("img[alt]");
 
     let mut out = Vec::new();
     let mut seen_ids = HashSet::new();
 
-    for card in doc.select(&card_sel) {
+    for card in doc.select(sel!("a.c-li-item[href*='/community/']")) {
         let href = card.value().attr("href").unwrap_or("");
         let cid = RE_COMM_ID
             .captures(href)
@@ -406,17 +323,11 @@ pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
         if cid.is_empty() || !seen_ids.insert(cid.clone()) {
             continue;
         }
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with("//") {
-            format!("https:{href}")
-        } else {
-            format!("https://m.anjuke.com{href}")
-        };
+        let url = abs_url(href, "https://m.anjuke.com");
 
         let full_text = elem_text(card, " ");
         let name = card
-            .select(&img_sel)
+            .select(sel!("img[alt]"))
             .next()
             .and_then(|img| img.value().attr("alt"))
             .map(clean_text)
@@ -459,16 +370,13 @@ pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
             "esf_hint": if esf_count > 0 { format!("在售{esf_count}套") } else { String::new() },
             "benchmark_price_sqm": benchmark_price,
             "benchmark_mom_pct": Value::Null,
-            "url": abs_url,
+            "url": url,
         }));
     }
     out
 }
 
-/// Anjuke Mobile collector strictly limited to public Rent (`?q=`) and Community (`?q=`) pages.
-/// Never touches CAPTCHA-gated `/sale/` endpoints and trips a session circuit breaker immediately
-/// if anti-bot/rate-limit is encountered (no retry/bypass).
-pub struct AnjukeCollector {
+pub(crate) struct AnjukeCollector {
     http: Arc<PoliteHttpClient>,
     sale_blocked: AtomicBool,
     rent_blocked: AtomicBool,
@@ -584,41 +492,23 @@ impl AnjukeCollector {
         keyword: &str,
     ) -> Result<Option<BenchmarkInfo>, HttpError> {
         let items = self.search_communities(anjuke_code, keyword)?;
-        let kw_norm = keyword.trim().replace(['·', ' '], "").to_lowercase();
-        let best = items
-            .iter()
-            .find(|it| {
-                let n = it
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .replace(['·', ' '], "")
-                    .to_lowercase();
-                !n.is_empty() && !n.contains("别墅") && (n == kw_norm || n.contains(&kw_norm))
-            })
-            .or_else(|| items.first());
-
-        let Some(top) = best else {
+        let Some(top) = pick_best_candidate(
+            &items,
+            |it| it.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            keyword,
+            true,
+        ) else {
             return Ok(None);
         };
         Ok(Some(BenchmarkInfo {
-            fang_newcode: String::new(),
             community_name: top.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             district: top.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             bizcircle: top.get("bizcircle").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            address: String::new(),
             build_year: top.get("build_year").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            property_type: String::new(),
-            total_households: String::new(),
-            property_fee: String::new(),
             benchmark_price_sqm: top.get("benchmark_price_sqm").and_then(|v| v.as_f64()),
-            benchmark_mom_pct: None,
-            weekly_price_sqm: None,
-            weekly_wow_pct: None,
-            bizcircle_price_sqm: None,
-            heat_level: String::new(),
             source_url: top.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             source: "anjuke".to_string(),
+            ..Default::default()
         }))
     }
 }

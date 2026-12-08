@@ -15,7 +15,7 @@ fn ps_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "''"))
 }
 
-pub fn shortcut_paths(paths: &AppPaths) -> BTreeMap<&'static str, PathBuf> {
+fn shortcut_paths(paths: &AppPaths) -> BTreeMap<&'static str, PathBuf> {
     let mut map = BTreeMap::new();
     map.insert("workspace", paths.root_dir.join(format!("{APP_NAME}.lnk")));
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -174,4 +174,47 @@ pub fn uninstall_desktop_shortcuts(
         "removed": removed,
         "status": get_desktop_status(paths),
     })
+}
+
+pub(crate) fn manage_desktop_shortcut_action(
+    paths: &AppPaths,
+    payload: &Value,
+) -> Result<Value, String> {
+    let action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("install");
+    match action {
+        "install" => Ok(install_desktop_shortcuts(
+            paths,
+            payload
+                .get("workspace")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            payload
+                .get("start_menu")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            payload
+                .get("desktop")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        )),
+        "uninstall" => Ok(uninstall_desktop_shortcuts(
+            paths,
+            payload
+                .get("workspace")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            payload
+                .get("start_menu")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            payload
+                .get("desktop")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        )),
+        other => Err(format!("不支持的动作: {other}")),
+    }
 }

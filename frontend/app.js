@@ -5,10 +5,10 @@
     selectedDistrict: "ALL",
     sidebarSort: "default",
     lbSort: "gross_desc",
-    viewMode: "overview", // "overview" | "districts" | "leaderboard" | "detail" | "settings"
+    viewMode: "overview",
     previousViewMode: "overview",
-    macroTab: "yield_trend", // "yield_trend" | "district_trend" | "price_trend"
-    detailTab: "trend", // "trend" | "netlab" | "audit"
+    macroTab: "yield_trend",
+    detailTab: "trend",
     initializedView: false,
     selectedHistory: [],
     selectedListings: [],
@@ -17,7 +17,7 @@
     includeExcluded: false,
     syncPollTimer: null,
     toastTimer: null,
-    themeMode: "light", // "light" | "dark" | "system"
+    themeMode: "light",
     themePalette: "tailwind-emerald",
     themeTransitionTimer: null,
     openDesktopMenu: null,
@@ -29,9 +29,8 @@
     sourceCatalog: [],
     sourceAlerts: [],
     updateStatus: null,
-    updateOperation: null, // null | "checking" | "downloading" | "installing"
+    updateOperation: null,
     updatePollTimer: null,
-    updateAutoTimer: null,
   };
 
   const THEME_PALETTES = [
@@ -85,20 +84,28 @@
     },
   ];
 
-  const THEME_CHROME_COLORS = {
-    "tailwind-emerald:light": "#f1f5f9",
-    "tailwind-emerald:dark": "#020618",
-    "apple-liquid:light": "#eef2f7",
-    "apple-liquid:dark": "#0b0d13",
-    "stripe-blurple:light": "#f6f9fc",
-    "stripe-blurple:dark": "#0a2540",
-    "catppuccin:light": "#eff1f5",
-    "catppuccin:dark": "#1e1e2e",
-    "nord:light": "#eceff4",
-    "nord:dark": "#2e3440",
-    "rose-pine:light": "#faf4ed",
-    "rose-pine:dark": "#191724",
-  };
+  const THEME_CHROME_COLORS = window.__HV_THEME_CHROME || {};
+
+  const MODAL_IDS = [
+    "addModal",
+    "editModal",
+    "scheduleModal",
+    "desktopModal",
+    "sourceModal",
+    "installUpdateModal",
+  ];
+
+  const DEFAULT_SOURCE_PRIORITY = [
+    "beike",
+    "xingfuli",
+    "fang",
+    "917fc",
+    "5i5j",
+    "anjuke",
+    "wuba",
+  ];
+
+  const MARKET_SCOPE_ORDER = ["鼓楼区", "台江区", "仓山区", "晋安区", "高新区", "全城"];
 
   const REDUCED_MOTION =
     window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -411,10 +418,6 @@
       .replace(/"/g, "&quot;");
   }
 
-  /* ========================================================================
-     Liquid Glass Optics & Micro-Interactions
-     ======================================================================== */
-
   function bindSpecularSurfaces() {
     if (REDUCED_MOTION) return;
     document.querySelectorAll(".specular-surface").forEach((el) => {
@@ -458,10 +461,6 @@
       updateSegmentedGlider("themeModeTabs");
     });
   }
-
-  /* ========================================================================
-     Dual-Mode Light/Dark Theme & Mainstream Palette Controller
-     ======================================================================== */
 
   const systemDarkQuery =
     window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -527,7 +526,6 @@
     root.dataset.theme = resolved;
     root.dataset.palette = pal.id;
 
-    // Sync Windows 11 native DWM titlebar (Tauri v2) & web theme-color meta live
     const metaTheme = $("metaThemeColor");
     if (metaTheme) {
       metaTheme.setAttribute(
@@ -544,7 +542,6 @@
       localStorage.setItem("hv_theme_mode", safeMode);
       localStorage.setItem("hv_theme_palette", pal.id);
     } catch {
-      /* ignore storage errors */
     }
 
     const labelEl = $("activePaletteLabel");
@@ -567,7 +564,9 @@
     }
 
     document.querySelectorAll("#themeModeTabs .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tmode === safeMode);
+      const active = btn.dataset.tmode === safeMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
     });
     updateSegmentedGlider("themeModeTabs");
     renderPaletteGrid();
@@ -576,6 +575,11 @@
     if (opts.notify) {
       showToast(`已切换：${pal.name} · ${resolved === "dark" ? "深色" : "亮色"}（${pal.source}）`);
     }
+  }
+
+  function toggleLightDark() {
+    const next = resolveThemeMode(state.themeMode) === "dark" ? "light" : "dark";
+    applyTheme(next, state.themePalette, { animate: true, notify: true });
   }
 
   function setThemePopoverOpen(open) {
@@ -679,17 +683,17 @@
   }
 
   function anyModalOpen() {
-    return [
-      "addModal",
-      "editModal",
-      "scheduleModal",
-      "desktopModal",
-      "sourceModal",
-      "installUpdateModal",
-    ].some((id) => {
+    return MODAL_IDS.some((id) => {
       const el = $(id);
       return el && !el.classList.contains("hidden");
     });
+  }
+
+  function parseKeywordList(raw) {
+    return String(raw || "")
+      .split(/[,，]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
   }
 
   function openExternalUrl(url) {
@@ -720,7 +724,9 @@
     const tabsWrap = $("addModeTabs");
     if (tabsWrap) {
       tabsWrap.querySelectorAll(".seg-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.addtab === state.addModalTab);
+        const active = b.dataset.addtab === state.addModalTab;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
       });
     }
     if ($("addTabSingle")) $("addTabSingle").classList.toggle("hidden", state.addModalTab !== "single");
@@ -757,8 +763,6 @@
   function initTheme() {
     if (isDesktopMode()) {
       document.documentElement.classList.add("is-desktop");
-      const pill = $("desktopModePill");
-      if (pill) pill.classList.remove("hidden");
     }
     let savedMode = "light";
     let savedPalette = "tailwind-emerald";
@@ -766,7 +770,6 @@
       savedMode = localStorage.getItem("hv_theme_mode") || document.documentElement.dataset.themeMode || "light";
       savedPalette = localStorage.getItem("hv_theme_palette") || document.documentElement.dataset.palette || "tailwind-emerald";
     } catch {
-      /* fallback defaults */
     }
     applyTheme(savedMode, savedPalette, { animate: false, notify: false });
 
@@ -816,10 +819,6 @@
     void el.offsetWidth;
     el.classList.add("view-stage");
   }
-
-  /* ========================================================================
-     Core Analytics & Helpers
-     ======================================================================== */
 
   function computeNetYieldPreview(saleUnit, rentUnit, disc, vac, hold, tx) {
     if (!saleUnit || saleUnit <= 0 || !rentUnit || rentUnit <= 0) return null;
@@ -888,7 +887,15 @@
     const runs = ov.recent_runs || [];
     if (runs.length > 0) {
       const r = runs[0];
-      $("lastRunSummary").textContent = `最近采集：${r.finished_at || r.started_at}（${r.succeeded}/${r.total_communities}）`;
+      const suffix =
+        r.status === "interrupted"
+          ? " · 已中断"
+          : r.status === "running"
+            ? " · 进行中"
+            : r.status === "failed"
+              ? " · 失败"
+              : "";
+      $("lastRunSummary").textContent = `最近采集：${r.finished_at || r.started_at}（${r.succeeded}/${r.total_communities}${suffix}）`;
     } else {
       $("lastRunSummary").textContent = "尚未执行采集";
     }
@@ -956,6 +963,26 @@
     }
   }
 
+  function syncOpenSourceModalHealth(syncState) {
+    if (!Array.isArray(syncState.source_alerts)) return;
+    state.sourceAlerts = syncState.source_alerts;
+    const modalEl = $("sourceModal");
+    if (!modalEl || modalEl.classList.contains("hidden")) return;
+    const bySrc = syncState.source_health.by_source || {};
+    state.sourceCatalog = (state.sourceCatalog || []).map((item) => {
+      const t = bySrc[item.id];
+      if (!t) return item;
+      const h =
+        item.cookie_required && !item.cookie_configured
+          ? "needs_cookie"
+          : t.state === "healthy"
+          ? "ready"
+          : t.state;
+      return { ...item, health: h, telemetry: t };
+    });
+    renderSourceModalState();
+  }
+
   function renderSyncPlatformProgress(syncState) {
     const pillsEl = $("syncPlatformPills");
     const alertBtn = $("syncAlertBadge");
@@ -1008,26 +1035,7 @@
         state.overview.source_status.sources,
         syncState.source_health
       );
-      if (Array.isArray(syncState.source_alerts)) {
-        state.sourceAlerts = syncState.source_alerts;
-        const modalEl = $("sourceModal");
-        if (modalEl && !modalEl.classList.contains("hidden")) {
-          // Live-update health rows & alerts inside open source modal
-          const bySrc = syncState.source_health.by_source || {};
-          state.sourceCatalog = (state.sourceCatalog || []).map((item) => {
-            const t = bySrc[item.id];
-            if (!t) return item;
-            const h =
-              item.cookie_required && !item.cookie_configured
-                ? "needs_cookie"
-                : t.state === "healthy"
-                ? "ready"
-                : t.state;
-            return { ...item, health: h, telemetry: t };
-          });
-          renderSourceModalState();
-        }
-      }
+      syncOpenSourceModalHealth(syncState);
     }
   }
 
@@ -1155,7 +1163,6 @@
             : "左图展示每日毛/净租售比基准与趋势线，右图实时刻画当前楼盘租售比收益区间分布";
       }
 
-      // Left Card: Dual Gross & Net Yield Daily Trend SVG
       const W = 540;
       const H = 208;
       const pad = { top: 20, right: 20, bottom: 30, left: 46 };
@@ -1256,7 +1263,6 @@
         ${xLabels.join("")}
       </svg><div class="chart-tooltip hidden" id="macroTooltip"></div>`;
 
-      // Right Card: Live Yield Distribution Histogram & Quantile Spectrum
       const yields = validItems.map((x) => Number(x.latest.annual_yield_pct)).sort((a, b) => a - b);
       const buckets = [
         { label: "≥ 4.0% 优良", test: (v) => v >= 4.0, mid: false },
@@ -1407,7 +1413,8 @@
       return;
     }
 
-    // Tab 3: price_trend (Sale & Rent Unit Price Comparison / Daily Trend)
+    if (tab !== "price_trend") return;
+
     if ($("macroTrendTitle")) $("macroTrendTitle").textContent = "售租单价结构与每日走势";
     if ($("macroTrendDesc")) $("macroTrendDesc").textContent = "左图呈现各区域二手房挂牌单价中位（元/㎡），右图呈现整租单价中位（元/㎡·月）";
 
@@ -1518,7 +1525,6 @@
           `<text x="${xAt(o.i).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="var(--ink-muted)" font-size="10">${o.m.slice(2)}</text>`
       );
 
-    // Optional deal volume subtle bars when rendering a single series
     let dealBars = "";
     if (seriesToPlot.length === 1) {
       const pts = seriesToPlot[0].points || [];
@@ -1600,10 +1606,9 @@
       return;
     }
 
-    const order = ["鼓楼区", "台江区", "仓山区", "晋安区", "高新区", "全城"];
     const sorted = mHist.slice().sort((a, b) => {
-      const ia = order.indexOf(a.scope_name);
-      const ib = order.indexOf(b.scope_name);
+      const ia = MARKET_SCOPE_ORDER.indexOf(a.scope_name);
+      const ib = MARKET_SCOPE_ORDER.indexOf(b.scope_name);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
     });
 
@@ -1695,7 +1700,6 @@
     if ($("overviewCountTag")) $("overviewCountTag").textContent = `${distinctTotal} 个楼盘 · ${ov.items.length} 条赛道`;
     if ($("districtCompareNote")) $("districtCompareNote").textContent = `数据日期 ${ov.today}`;
 
-    // Populate Homepage Hero Summary Strip (reacts to district filter!)
     const validItems = scopedItems.filter((x) => x.latest && x.latest.annual_yield_pct !== null);
     const medGross = median(validItems.map((x) => x.latest.annual_yield_pct));
     const medNet = median(validItems.map((x) => x.latest.net_annual_yield_pct));
@@ -1718,7 +1722,6 @@
       $("ovMedNetSub").textContent = `毛净利差 ${fmt(spreadPp, 2, "pp")} · 扣空置/税费/折让`;
     }
 
-    // Macro daily deltas (when >= 2 days exist)
     const series = buildDailyMacroSeries(scopedItems);
     if (series.length >= 2) {
       const cur = series[series.length - 1];
@@ -1753,11 +1756,16 @@
       if ($("ovTopYieldName")) $("ovTopYieldName").textContent = "—";
     }
 
-    // Render Hero Macro Trend & Distribution Panel
     renderMacroTrendPanel(scopedItems, summary);
 
-    // Render Homepage Mini 5-District Overview & Top 6 Tracks
     const maxYield = Math.max(4.5, ...summary.map((d) => Number(d.median_gross_yield_pct || 0)));
+    renderHomeDistrictAndTopTracks(summary, validItems, maxYield);
+    renderDistrictComparisonPanel(ov, summary, maxYield);
+    renderLeaderboardPanel(scopedItems, distFilter);
+    updateAllGliders();
+  }
+
+  function renderHomeDistrictAndTopTracks(summary, validItems, maxYield) {
     const miniBox = $("homeDistrictMiniBox");
     if (miniBox) {
       miniBox.innerHTML = summary.length
@@ -1817,8 +1825,9 @@
         btn.addEventListener("click", () => selectCommunity(Number(btn.dataset.cid)));
       });
     }
+  }
 
-    // View 2: Full Districts Deep Comparison Bars & Table
+  function renderDistrictComparisonPanel(ov, summary, maxYield) {
     $("districtBarsBox").innerHTML = summary.length
       ? summary
           .map((d) => {
@@ -1864,13 +1873,11 @@
     const mHistList = ov.market_price_history || [];
     const mHistByScope = new Map(mHistList.map((m) => [m.scope_name, m]));
 
-    // View 2: District 12-Month Official Price Trend Panel
     const distHistBox = $("districtPriceHistoryBox");
     if (distHistBox) {
-      const order = ["鼓楼区", "台江区", "仓山区", "晋安区", "高新区", "全城"];
       const sortedHist = mHistList.slice().sort((a, b) => {
-        const ia = order.indexOf(a.scope_name);
-        const ib = order.indexOf(b.scope_name);
+        const ia = MARKET_SCOPE_ORDER.indexOf(a.scope_name);
+        const ib = MARKET_SCOPE_ORDER.indexOf(b.scope_name);
         return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
       });
       if (sortedHist.length) {
@@ -1926,8 +1933,9 @@
     $("districtSummaryTbody").querySelectorAll("[data-sync-dist]").forEach((btn) => {
       btn.addEventListener("click", () => triggerDistrictSync(btn.dataset.syncDist));
     });
+  }
 
-    // View 3: Full Leaderboard Table (also respects sidebar filter!)
+  function renderLeaderboardPanel(scopedItems, distFilter) {
     const q = ($("sidebarFilter").value || "").trim().toLowerCase();
     const filtered = scopedItems.filter((it) => {
       if (!q) return true;
@@ -1967,8 +1975,6 @@
     $("leaderboardTbody").querySelectorAll(".lb-row").forEach((tr) => {
       tr.addEventListener("click", () => selectCommunity(Number(tr.dataset.cid)));
     });
-
-    updateAllGliders();
   }
 
   function applyDetailSubTab(tabName) {
@@ -1976,7 +1982,9 @@
     const tabsWrap = $("detailSubTabs");
     if (tabsWrap) {
       tabsWrap.querySelectorAll(".seg-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.dtab === state.detailTab);
+        const active = b.dataset.dtab === state.detailTab;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
       });
     }
     if ($("detailTabTrend")) $("detailTabTrend").classList.toggle("hidden", state.detailTab !== "trend");
@@ -2845,6 +2853,7 @@
 
   function startSyncPolling() {
     if (state.syncPollTimer) return;
+    let lastSavedCount = 0;
     state.syncPollTimer = setInterval(async () => {
       try {
         const st = await api("/api/sync/status");
@@ -2861,6 +2870,15 @@
         } else {
           $("syncBannerText").textContent = st.phase || st.message || "正在分平台串行采集公开房源数据…";
           renderSyncPlatformProgress(st);
+          const curSaved = Number(st.saved_count || 0);
+          if (curSaved > lastSavedCount) {
+            lastSavedCount = curSaved;
+            const hasOpenModal = Boolean(document.querySelector(".modal-backdrop:not(.hidden)"));
+            const editingNetLab = state.viewMode === "detail" && state.detailTab === "netlab";
+            if (!hasOpenModal && !editingNetLab) {
+              refreshOverview(true).catch(() => {});
+            }
+          }
         }
       } catch {
         clearInterval(state.syncPollTimer);
@@ -2885,7 +2903,11 @@
   }
 
   function openModal(id) {
-    $(id).classList.remove("hidden");
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove("hidden");
+    const body = el.querySelector(".modal-body");
+    if (body) body.scrollTop = 0;
   }
 
   function closeModal(id) {
@@ -2898,8 +2920,8 @@
       $("cityDatalist").innerHTML = (res.cities || [])
         .map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.province)} · ${escapeHtml(c.name)}</option>`)
         .join("");
-    } catch {
-      /* ignore */
+    } catch (err) {
+      console.warn("[home-viewer] loadCityDatalist failed:", err);
     }
   }
 
@@ -3193,6 +3215,14 @@
       `;
       $("scheduleLogBox").textContent = st.recent_logs || "暂无后台运行日志";
 
+      const runStatusLabel = (st) => {
+        if (st === "ok") return "完成";
+        if (st === "partial") return "部分完成";
+        if (st === "running") return "进行中";
+        if (st === "interrupted") return "已中断";
+        if (st === "failed") return "失败";
+        return st || "未知";
+      };
       const runs = (state.overview && state.overview.recent_runs) || [];
       $("recentRunsTbody").innerHTML = runs.length
         ? runs
@@ -3201,9 +3231,9 @@
             <td class="tabular">#${r.id}</td>
             <td>${escapeHtml(r.trigger_type)}</td>
             <td class="tabular">${escapeHtml(r.started_at)}</td>
-            <td class="tabular">${escapeHtml(r.finished_at || "进行中")}</td>
+            <td class="tabular">${escapeHtml(r.finished_at || (r.status === "running" ? "进行中" : "—"))}</td>
             <td class="tabular">${r.succeeded} / ${r.total_communities}</td>
-            <td><span class="tag-pill ${r.status === "ok" ? "tag-ok" : "tag-warn"}">${escapeHtml(r.status)}</span></td>
+            <td><span class="tag-pill ${r.status === "ok" ? "tag-ok" : "tag-warn"}">${escapeHtml(runStatusLabel(r.status))}</span></td>
           </tr>`
             )
             .join("")
@@ -3237,10 +3267,6 @@
     openModal("editModal");
   }
 
-  /* ========================================================================
-     Multi-Source Switcher, Priority & Live Probe Modal
-     ======================================================================== */
-
   function renderSourceModalState() {
     const draft = state.sourceDraft;
     if (!draft) return;
@@ -3259,7 +3285,7 @@
     const box = $("sourceListBox");
     if (!box) return;
 
-    const prio = draft.priority || ["beike", "xingfuli", "fang", "917fc", "5i5j", "anjuke", "wuba"];
+    const prio = draft.priority || DEFAULT_SOURCE_PRIORITY;
     const enabledSet = new Set(draft.enabled_sources || []);
 
     box.innerHTML = prio
@@ -3367,7 +3393,7 @@
               return `<div class="source-alert-item ${cls}">
                 <span class="tabular alert-ts">${escapeHtml(String(a.timestamp || "").slice(5, 19))}</span>
                 ${renderSourceBadge(a.source_id)}
-                <span class="alert-msg">${escapeHtml(a.message)}</span>
+                <span>${escapeHtml(a.message)}</span>
               </div>`;
             })
             .join("");
@@ -3435,13 +3461,21 @@
     const clearBtn = $("btnClearCookie");
     const testBtn = $("btnTestCookie");
     const help = $("cookieHelpText");
+    const guide = $("beikeCookieGuide");
+    const input = $("cookieInput");
+    if (guide) guide.classList.toggle("hidden", sid !== "beike");
+    if (input) {
+      input.placeholder = sid === "beike"
+        ? "例如 name=value; another=value"
+        : "在浏览器登录官网后按 F12 → Network → 任选该站点请求 → 复制 Request Headers 中的 Cookie 值粘贴至此…";
+    }
     const needsLogin = meta && (meta.health === "needs_cookie" || meta.cookie_required);
     if (testBtn && !testBtn.disabled) {
       testBtn.textContent = sid === "beike" ? "测试房源访问" : "验证当前 Cookie";
     }
     if (help) {
       help.textContent = sid === "beike"
-        ? "测试使用下方的城市和小区关键词。小区留空时查询全市二手房首页。"
+        ? "遇到验证码或限流时，按面板显示的冷却时间等待后再测试。"
         : "Cookie 保存在本机 data/home_viewer.db。站点要求重新登录时，请更新已保存的 Cookie。";
     }
     if (pill) {
@@ -3600,10 +3634,6 @@
     openExternalUrl(url);
   }
 
-  /* ========================================================================
-     Settings View & GitHub Releases Version Updater (Service Console Style)
-     ======================================================================== */
-
   const UPDATE_STATE_LABELS = {
     idle: "尚未检查",
     checking: "正在检查",
@@ -3650,7 +3680,7 @@
       row.setAttribute("aria-checked", String(active));
     });
     if ($("settingsResolvedThemeText")) {
-      const pal = getPaletteDef(state.themePalette);
+      const pal = findPalette(state.themePalette);
       $("settingsResolvedThemeText").textContent = `当前实际使用：${resolved === "dark" ? "深色主题" : "浅色主题"} · ${pal.name}`;
     }
     const chipsBox = $("settingsPaletteChips");
@@ -3696,7 +3726,7 @@
     updateSettingsIndicators();
     const st = state.updateStatus;
     const op = state.updateOperation;
-    const curVer = (st && st.current_version) || "0.1.0";
+    const curVer = (st && st.current_version) || "0.2.0";
     const updState = (st && st.state) || "idle";
     const hasNew = Boolean(st && st.latest_version && st.latest_version !== st.current_version);
     const available = isUpdateAvailableState(st);
@@ -3807,8 +3837,10 @@
     if (relBtn) {
       relBtn.textContent = available && !(st && st.can_install) ? "打开 Release 下载页 ↗" : "查看发布页 ↗";
     }
+    renderSettingsAboutInfo(st);
+  }
 
-    // Populate About paths from app_info
+  function renderSettingsAboutInfo(st) {
     const info = (st && st.app_info) || {};
     if ($("aboutDbPath") && info.db_path) $("aboutDbPath").textContent = info.db_path;
     if ($("aboutLogDir") && info.log_dir) $("aboutLogDir").textContent = info.log_dir;
@@ -3943,28 +3975,8 @@
       state.sourceAlerts = st.alerts || (st.telemetry && st.telemetry.alerts) || [];
       state.sourceDraft = {
         strategy: (st.config && st.config.strategy) || "core_first",
-        priority: (
-          (st.config && st.config.priority) || [
-            "beike",
-            "xingfuli",
-            "fang",
-            "917fc",
-            "5i5j",
-            "anjuke",
-            "wuba",
-          ]
-        ).slice(),
-        enabled_sources: (
-          (st.config && st.config.enabled_sources) || [
-            "beike",
-            "xingfuli",
-            "fang",
-            "917fc",
-            "5i5j",
-            "anjuke",
-            "wuba",
-          ]
-        ).slice(),
+        priority: ((st.config && st.config.priority) || DEFAULT_SOURCE_PRIORITY).slice(),
+        enabled_sources: ((st.config && st.config.enabled_sources) || DEFAULT_SOURCE_PRIORITY).slice(),
         min_samples_before_fallback: (st.config && st.config.min_samples_before_fallback) || 3,
       };
       if ($("cookieTestResult")) {
@@ -4154,9 +4166,16 @@
 
     const topCard = $("ovTopYieldCard");
     if (topCard) {
-      topCard.addEventListener("click", () => {
+      const openTopCard = () => {
         const cid = Number(topCard.dataset.topCid);
         if (cid) selectCommunity(cid);
+      };
+      topCard.addEventListener("click", openTopCard);
+      topCard.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openTopCard();
+        }
       });
     }
 
@@ -4164,8 +4183,11 @@
     if (macroTabs) {
       macroTabs.querySelectorAll(".seg-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
-          macroTabs.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
+          macroTabs.querySelectorAll(".seg-btn").forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle("active", active);
+            b.setAttribute("aria-selected", String(active));
+          });
           state.macroTab = btn.dataset.mtab;
           updateSegmentedGlider("macroTrendTabs");
           renderOverviewPanorama();
@@ -4184,8 +4206,11 @@
 
     $("lbSortTabs").querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("lbSortTabs").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        $("lbSortTabs").querySelectorAll(".seg-btn").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
         state.lbSort = btn.dataset.lbsort;
         updateSegmentedGlider("lbSortTabs");
         renderOverviewPanorama();
@@ -4218,8 +4243,11 @@
 
     $("trendMetricTabs").querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("trendMetricTabs").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        $("trendMetricTabs").querySelectorAll(".seg-btn").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
         state.trendMetric = btn.dataset.metric;
         updateSegmentedGlider("trendMetricTabs");
         renderTrendChart();
@@ -4228,8 +4256,11 @@
 
     $("auditTabs").querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        $("auditTabs").querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        $("auditTabs").querySelectorAll(".tab-btn").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
         state.auditTab = btn.dataset.tab;
         renderListingsAudit();
       });
@@ -4353,8 +4384,6 @@
       const btn = $("btnSubmitAdd");
       btn.disabled = true;
       try {
-        const matchRaw = $("fMatchKeywords").value.trim();
-        const titleIncRaw = $("fTitleInclude").value.trim();
         const payload = {
           city: $("addCity").value.trim(),
           display_name: $("fDisplayName").value.trim(),
@@ -4362,12 +4391,12 @@
           search_keyword: $("fSearchKeyword").value.trim(),
           fang_newcode: $("fNewcode").value.trim(),
           source_preference: $("fSourcePref") ? $("fSourcePref").value : "",
-          match_keywords: matchRaw ? matchRaw.split(/[,，]/).map((x) => x.trim()).filter(Boolean) : [],
+          match_keywords: parseKeywordList($("fMatchKeywords").value),
           property_segment: $("fSegment").value,
           min_area: $("fMinArea").value || null,
           max_area: $("fMaxArea").value || null,
           room_counts: readRoomChips("fRoomChips"),
-          title_include_keywords: titleIncRaw ? titleIncRaw.split(/[,，]/).map((x) => x.trim()).filter(Boolean) : [],
+          title_include_keywords: parseKeywordList($("fTitleInclude").value),
           dedup_similar: $("fDedupSimilar").checked,
           notes: $("fNotes").value.trim(),
           sync_now: $("fSyncNow").checked,
@@ -4405,14 +4434,14 @@
             display_name: $("eDisplayName").value.trim(),
             district: $("eDistrict").value.trim(),
             search_keyword: $("eSearchKeyword").value.trim(),
-            match_keywords: $("eMatchKeywords").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
-            exclude_keywords: $("eExcludeKeywords").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
+            match_keywords: parseKeywordList($("eMatchKeywords").value),
+            exclude_keywords: parseKeywordList($("eExcludeKeywords").value),
             property_segment: $("eSegment").value,
             min_area: $("eMinArea").value || null,
             max_area: $("eMaxArea").value || null,
             room_counts: readRoomChips("eRoomChips"),
-            title_include_keywords: $("eTitleInclude").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
-            title_exclude_keywords: $("eTitleExclude").value.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
+            title_include_keywords: parseKeywordList($("eTitleInclude").value),
+            title_exclude_keywords: parseKeywordList($("eTitleExclude").value),
             dedup_similar: $("eDedupSimilar").checked,
             fang_newcode: $("eNewcode").value.trim(),
             source_preference: $("eSourcePref") ? $("eSourcePref").value : "",
@@ -4622,10 +4651,7 @@
       });
     });
 
-    $("btnThemeQuickToggle").addEventListener("click", () => {
-      const next = resolveThemeMode(state.themeMode) === "dark" ? "light" : "dark";
-      applyTheme(next, state.themePalette, { animate: true, notify: true });
-    });
+    $("btnThemeQuickToggle").addEventListener("click", toggleLightDark);
 
     $("btnThemePopover").addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -4652,23 +4678,21 @@
 
       if (!isTauriApp()) return;
 
-      // Native Tauri CSV/JSON export download handler
       const expLink = ev.target && ev.target.closest ? ev.target.closest('a[href^="/api/export"]') : null;
       if (expLink) {
         ev.preventDefault();
         const u = new URL(expLink.getAttribute("href"), "http://tauri.localhost");
-        const fmt = u.searchParams.get("format") || "csv";
+        const format = u.searchParams.get("format") || "csv";
         const cidStr = u.searchParams.get("community_id");
         const daysStr = u.searchParams.get("days");
-        await exportNativeData(fmt, cidStr ? Number(cidStr) : null, daysStr ? Number(daysStr) : 365);
+        await exportNativeData(format, cidStr ? Number(cidStr) : null, daysStr ? Number(daysStr) : 365);
         return;
       }
 
-      // Open external listing links cleanly in system browser from Tauri WebView2
       const extLink = ev.target && ev.target.closest ? ev.target.closest("a.listing-link") : null;
       if (extLink && extLink.href && extLink.href.startsWith("http")) {
         ev.preventDefault();
-        getTauriInvoke()("open_external_url", { url: extLink.href }).catch(() => {});
+        openExternalUrl(extLink.href);
       }
     });
 
@@ -4676,14 +4700,7 @@
       if (ev.key === "Escape") {
         closeDesktopMenus();
         setThemePopoverOpen(false);
-        [
-          "addModal",
-          "editModal",
-          "scheduleModal",
-          "desktopModal",
-          "sourceModal",
-          "installUpdateModal",
-        ].forEach((id) => closeModal(id));
+        MODAL_IDS.forEach((id) => closeModal(id));
         return;
       }
 
@@ -4691,7 +4708,6 @@
       const isTyping =
         tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (ev.target && ev.target.isContentEditable);
 
-      // Global modifier shortcuts (Desktop-native ergonomics)
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
         const keyLower = (ev.key || "").toLowerCase();
         if (keyLower === "k") {
@@ -4705,8 +4721,7 @@
         }
         if (ev.shiftKey && keyLower === "d") {
           ev.preventDefault();
-          const next = resolveThemeMode(state.themeMode) === "dark" ? "light" : "dark";
-          applyTheme(next, state.themePalette, { animate: true, notify: true });
+          toggleLightDark();
           return;
         }
         if (!ev.shiftKey && keyLower === "1" && !anyModalOpen()) {
@@ -4772,21 +4787,21 @@
     });
   }
 
-  async function exportNativeData(fmt = "csv", communityId = null, days = 365) {
+  async function exportNativeData(format = "csv", communityId = null, days = 365) {
     if (!isTauriApp()) {
-      const qs = new URLSearchParams({ format: fmt, days: String(days) });
+      const qs = new URLSearchParams({ format, days: String(days) });
       if (communityId != null) qs.set("community_id", String(communityId));
       window.location.href = `/api/export?${qs.toString()}`;
       return;
     }
     try {
       const res = await getTauriInvoke()("export_data", {
-        format: fmt,
+        format,
         communityId,
         days,
       });
       const blob = new Blob([res.content || ""], {
-        type: fmt === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8",
+        type: format === "json" ? "application/json;charset=utf-8" : "text/csv;charset=utf-8",
       });
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -4822,11 +4837,6 @@
       pinItem.classList.toggle("is-checked", state.windowPinned);
       pinItem.setAttribute("aria-checked", String(state.windowPinned));
     }
-    const maxItem = $("menuItemMaximize");
-    if (maxItem) {
-      const lbl = maxItem.querySelector(".dtb-item-label");
-      if (lbl) lbl.textContent = state.windowMaximized ? "还原窗口" : "最大化窗口";
-    }
   }
 
   async function syncDesktopWindowState() {
@@ -4835,8 +4845,8 @@
     try {
       const st = await invoke("window_get_state");
       if (st) applyWindowChromeState(st.maximized, st.always_on_top);
-    } catch (_) {
-      // ignore
+    } catch (err) {
+      console.warn("[home-viewer] window_get_state failed:", err);
     }
   }
 
@@ -4850,7 +4860,7 @@
     }
     const scope = state.selectedDistrict === "ALL" ? "全城" : state.selectedDistrict;
     if (state.viewMode === "settings") {
-      const ver = (state.updateStatus && state.updateStatus.current_version) || "0.1.0";
+      const ver = (state.updateStatus && state.updateStatus.current_version) || "0.2.0";
       pill.textContent = `设置与版本更新 · v${ver}`;
       return;
     }
@@ -4940,9 +4950,6 @@
     closeDesktopMenus();
     const invoke = getTauriInvoke();
     switch (action) {
-      case "add-community":
-        openAddModal();
-        break;
       case "edit-community":
         if (getSelectedItem()) openEditModal();
         break;
@@ -4964,42 +4971,9 @@
       case "open-desktop":
         openDesktopModal();
         break;
-      case "view-overview":
-        state.viewMode = "overview";
-        renderSidebar();
-        applyViewMode(true);
-        break;
-      case "view-detail":
-        if (!state.selectedId && state.overview && state.overview.items.length) {
-          selectCommunity(state.overview.items[0].community.id);
-        } else {
-          state.viewMode = "detail";
-          renderSidebar();
-          applyViewMode(true);
-        }
-        break;
-      case "focus-search": {
-        const inp = $("sidebarFilter");
-        if (inp) {
-          inp.focus();
-          inp.select();
-        }
-        break;
-      }
-      case "toggle-theme": {
-        const next = resolveThemeMode(state.themeMode) === "dark" ? "light" : "dark";
-        applyTheme(next, state.themePalette, { animate: true, notify: true });
-        break;
-      }
-      case "open-palette":
-        setThemePopoverOpen(true);
-        break;
       case "refresh-view":
         await refreshOverview(true);
         showToast("已刷新本地最新数据");
-        break;
-      case "sync-all":
-        $("btnSyncAll").click();
         break;
       case "sync-one":
         if (state.selectedId) $("btnSyncOne").click();
@@ -5015,12 +4989,6 @@
       case "win-pin":
         await toggleWindowPin();
         break;
-      case "win-minimize":
-        if (invoke) invoke("window_minimize").catch(() => {});
-        break;
-      case "win-maximize":
-        await toggleWindowMaximize();
-        break;
       case "win-close":
         if (invoke) invoke("window_close").catch(() => {});
         break;
@@ -5032,15 +5000,7 @@
     }
   }
 
-  function initDesktopTitlebar() {
-    const bar = $("desktopTitlebar");
-    if (!bar) return;
-    const inTauri = isTauriApp();
-    if (inTauri) document.documentElement.classList.add("is-tauri");
-
-    const invoke = getTauriInvoke();
-
-    // Dropdown app menu trigger works in both Desktop and Web modes
+  function bindDesktopTitlebarMenus(bar) {
     bar.querySelectorAll("[data-menu-trigger]").forEach((btn) => {
       const key = btn.dataset.menuTrigger;
       btn.addEventListener("click", (ev) => {
@@ -5053,7 +5013,6 @@
       });
     });
 
-    // Menu item dispatch
     bar.querySelectorAll("[data-menu-action]").forEach((item) => {
       item.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -5062,20 +5021,15 @@
       });
     });
 
-    // Close menu when clicking anywhere outside or when window loses focus
     document.addEventListener("click", (ev) => {
       if (state.openDesktopMenu && !bar.contains(ev.target)) {
         closeDesktopMenus();
       }
     });
     window.addEventListener("blur", closeDesktopMenus);
+  }
 
-    if (!inTauri) {
-      updateTitlebarContext();
-      return;
-    }
-
-    // Native window drag & double-click maximize on empty titlebar areas
+  function bindTauriWindowControls(bar, invoke) {
     bar.addEventListener("mousedown", (ev) => {
       if (ev.button !== 0) return;
       if (ev.target.closest("button, a, input, select, .primary-nav, .theme-dock, .dtb-menu-group, .dtb-controls")) return;
@@ -5087,7 +5041,6 @@
       }
     });
 
-    // Window control buttons
     $("btnWinPin").addEventListener("click", (ev) => {
       ev.stopPropagation();
       toggleWindowPin();
@@ -5107,13 +5060,26 @@
       if (invoke) invoke("window_close").catch(() => {});
     });
 
-    // Keep Maximize/Restore icon synced on native snap / Win+Up / resize
     let resizeSyncTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeSyncTimer);
       resizeSyncTimer = setTimeout(syncDesktopWindowState, 90);
     });
+  }
 
+  function initDesktopTitlebar() {
+    const bar = $("desktopTitlebar");
+    if (!bar) return;
+    const inTauri = isTauriApp();
+    if (inTauri) document.documentElement.classList.add("is-tauri");
+
+    bindDesktopTitlebarMenus(bar);
+    if (!inTauri) {
+      updateTitlebarContext();
+      return;
+    }
+
+    bindTauriWindowControls(bar, getTauriInvoke());
     syncDesktopWindowState();
     updateTitlebarContext();
   }
@@ -5123,7 +5089,7 @@
     initDesktopTitlebar();
     bindEvents();
     refreshAppUpdateStatus(true);
-    state.updateAutoTimer = setTimeout(() => {
+    setTimeout(() => {
       handleCheckAppUpdate(true);
     }, 2500);
     try {

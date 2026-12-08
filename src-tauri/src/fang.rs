@@ -1,111 +1,87 @@
-use crate::analytics::round_digits;
+use crate::analytics::{norm_name, round_digits};
 use crate::config::{now_iso, DEFAULT_AREA_BUCKETS, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
+use crate::parse_util::{
+    abs_url, clean_text, elem_text, parse_float, percent_encode_utf8, sel, RE_YEAR,
+};
 use encoding_rs::GBK;
-use once_cell::sync::Lazy;
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-pub const DISCOVERY_SUFFIXES: &[&str] = &[
+pub(crate) type MarketPricePoint = (String, f64, Option<i64>);
+pub(crate) type MarketPriceSeries = (String, String, Vec<MarketPricePoint>);
+
+pub(crate) const DISCOVERY_SUFFIXES: &[&str] = &[
     "公寓小区", "商住小区", "住宅小区", "商住楼", "公寓", "小区", "SOHO", "soho", "住宅", "花园",
 ];
 
-static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_ID_COMPOUND: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"/([0-9]+_[0-9]+(?:_[0-9]+)?)\.(?:html?|htm)").unwrap());
-static RE_ID_DIGITS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{5,})").unwrap());
-static RE_NEWCODE: Lazy<Regex> = Lazy::new(|| Regex::new(r"/(\d+)\.html").unwrap());
-static RE_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})年").unwrap());
-static RE_YEAR_BUILT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d{4}年建造").unwrap());
-static RE_TITLE_JS: Lazy<Regex> = Lazy::new(|| Regex::new(r"title:\s*'([^'详]+)详情").unwrap());
-static RE_REF_PRICE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d{3,6})\s*元/(?:㎡|平)\s*比上月\s*([+-]?\d+(?:\.\d+)?)%").unwrap());
-static RE_WK_PRICE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d{3,6})\s*元/(?:㎡|平)\s*本周挂牌均价").unwrap());
-static RE_BIZ_PRICE: Lazy<Regex> = Lazy::new(|| {
+static RE_ID_COMPOUND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/([0-9]+_[0-9]+(?:_[0-9]+)?)\.(?:html?|htm)").unwrap());
+static RE_ID_DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{5,})").unwrap());
+static RE_NEWCODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/(\d+)\.html").unwrap());
+static RE_YEAR_BUILT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{4}年建造").unwrap());
+static RE_TREND_CLASS_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)class="([^"]*(?:down|dn|up)[^"]*)"[^>]*>([^<]*)"#).unwrap());
+static RE_TITLE_JS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"title:\s*'([^'详]+)详情").unwrap());
+static RE_REF_PRICE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(\d{3,6})\s*元/(?:㎡|平)\s*比上月\s*([+-]?\d+(?:\.\d+)?)%").unwrap()
+});
+static RE_WK_PRICE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{3,6})\s*元/(?:㎡|平)\s*本周挂牌均价").unwrap());
+static RE_BIZ_PRICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"所在商圈[·・]?([^\s]{2,15}).{0,30}?(\d{3,6})\s*元/(?:㎡|平)\s*本月挂牌均价")
         .unwrap()
 });
-static RE_BUILD_YR: Lazy<Regex> = Lazy::new(|| Regex::new(r"建筑年代\s*(\d{4})").unwrap());
-static RE_PROP_TYPE: Lazy<Regex> = Lazy::new(|| Regex::new(r"物业类型\s*([^\s]{2,12})").unwrap());
-static RE_HOUSEHOLDS: Lazy<Regex> = Lazy::new(|| Regex::new(r"房屋总数\s*(\d+户)").unwrap());
-static RE_PROP_FEE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"物业费\s*([0-9.]+元/㎡[·・]?月)").unwrap());
-static RE_ADDR: Lazy<Regex> = Lazy::new(|| Regex::new(r"地址[：:]\s*([^\s]{4,50})").unwrap());
-static RE_REGION: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"区域\s*([^\s]{2,10})\s*([^\s]{2,15})").unwrap());
-static RE_WOW: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"本小区均价环比上周(上涨|下降|下跌|持平)\s*(\d+(?:\.\d+)?)%").unwrap());
-static RE_HEAT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(较高|较低|很高|很低|高|中|低)\s*交易热度").unwrap());
-static RE_ROOM_SPAN: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d+室").unwrap());
-static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北]{1,4}(?:向)?$").unwrap());
-static RE_TOTAL_PAGES: Lazy<Regex> = Lazy::new(|| Regex::new(r"共(\d+)页").unwrap());
-static RE_TITLE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|平方米|平米|平)").unwrap());
-static RE_DETAIL_AREA1: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|平)\s*面积").unwrap());
-static RE_DETAIL_AREA2: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"面积[:：]?\s*(\d+(?:\.\d+)?)\s*(?:㎡|平)").unwrap());
-static RE_MOBILE_PRICE1: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*\|\s*元/月").unwrap());
-static RE_MOBILE_PRICE2: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*元/月").unwrap());
-static RE_MOBILE_ROOM: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\d*厅?)").unwrap());
-static RE_MOBILE_COMM: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[\p{Han}]{2,8}\s*-\s*([^\s|]{2,30})").unwrap());
-static RE_PINGGU_DIST: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"<li[^>]+data-id=['"](\d+)['"][^>]*>([^<]{1,20})</li>"#).unwrap());
-static RE_PINGGU_BIZ: Lazy<Regex> = Lazy::new(|| {
+static RE_BUILD_YR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"建筑年代\s*(\d{4})").unwrap());
+static RE_PROP_TYPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"物业类型\s*([^\s]{2,12})").unwrap());
+static RE_HOUSEHOLDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"房屋总数\s*(\d+户)").unwrap());
+static RE_PROP_FEE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"物业费\s*([0-9.]+元/㎡[·・]?月)").unwrap());
+static RE_ADDR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"地址[：:]\s*([^\s]{4,50})").unwrap());
+static RE_REGION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"区域\s*([^\s]{2,10})\s*([^\s]{2,15})").unwrap());
+static RE_WOW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"本小区均价环比上周(上涨|下降|下跌|持平)\s*(\d+(?:\.\d+)?)%").unwrap()
+});
+static RE_HEAT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(较高|较低|很高|很低|高|中|低)\s*交易热度").unwrap());
+static RE_ROOM_SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+室").unwrap());
+static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北]{1,4}(?:向)?$").unwrap());
+static RE_TOTAL_PAGES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"共(\d+)页").unwrap());
+static RE_TITLE_AREA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|平方米|平米|平)").unwrap());
+static RE_DETAIL_AREA1: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|平)\s*面积").unwrap());
+static RE_DETAIL_AREA2: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"面积[:：]?\s*(\d+(?:\.\d+)?)\s*(?:㎡|平)").unwrap());
+static RE_MOBILE_PRICE1: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*\|\s*元/月").unwrap());
+static RE_MOBILE_PRICE2: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*元/月").unwrap());
+static RE_MOBILE_ROOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+室\d*厅?)").unwrap());
+static RE_MOBILE_COMM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Han}]{2,8}\s*-\s*([^\s|]{2,30})").unwrap());
+static RE_PINGGU_DIST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"<li[^>]+data-id=['"](\d+)['"][^>]*>([^<]{1,20})</li>"#).unwrap()
+});
+static RE_PINGGU_BIZ: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"<li[^>]+data-href=['"]([^'"]*list_pinggu_[^'"]+)['"][^>]*>([^<]{1,24})</li>"#)
         .unwrap()
 });
-static RE_ESF_COUNT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+)\s*套").unwrap());
-static RE_CHART_CITY1: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"pageConfig\.esfCityDealChartData1\s*=\s*(\{[^;]+\})").unwrap());
-static RE_CHART_AREA1: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"pageConfig\.areaChartData1\s*=\s*(\{[^;]+\})").unwrap());
-
-fn clean_text(text: &str) -> String {
-    RE_WS.replace_all(text, " ").trim().to_string()
-}
-
-fn elem_text(el: ElementRef<'_>, sep: &str) -> String {
-    let joined: String = el.text().collect::<Vec<_>>().join(sep);
-    clean_text(&joined)
-}
-
-fn parse_float(text: &str) -> Option<f64> {
-    RE_FLOAT
-        .captures(text)
-        .and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn abs_fang_url(href: &str, default_host: &str) -> String {
-    if href.is_empty() {
-        return String::new();
-    }
-    if href.starts_with("http://") || href.starts_with("https://") {
-        return href.to_string();
-    }
-    if href.starts_with("//") {
-        return format!("https:{href}");
-    }
-    if href.starts_with('/') {
-        return format!("https://{default_host}{href}");
-    }
-    format!("https://{default_host}/{href}")
-}
-
-pub fn percent_encode_utf8(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
-}
+static RE_ESF_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*套").unwrap());
+static RE_CHART_CITY1: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"pageConfig\.esfCityDealChartData1\s*=\s*(\{[^;]+\})").unwrap());
+static RE_CHART_AREA1: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"pageConfig\.areaChartData1\s*=\s*(\{[^;]+\})").unwrap());
 
 pub fn encode_gbk_url(text: &str) -> String {
     let (bytes, _, _) = GBK.encode(text);
@@ -128,10 +104,6 @@ fn extract_id_from_href(href: &str) -> String {
         return c[1].to_string();
     }
     href.to_string()
-}
-
-fn sel(s: &str) -> Selector {
-    Selector::parse(s).unwrap()
 }
 
 fn parse_fangjia_chart_series(html: &str, is_city: bool) -> Vec<(String, f64, Option<i64>)> {
@@ -180,18 +152,9 @@ fn parse_fangjia_chart_series(html: &str, is_city: bool) -> Vec<(String, f64, Op
 
 pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
     let doc = Html::parse_document(html);
-    let ul_sel = sel("ul#houselist");
-    let Some(ul) = doc.select(&ul_sel).next() else {
+    let Some(ul) = doc.select(sel!("ul#houselist")).next() else {
         return Vec::new();
     };
-
-    let a_sel = sel("a[href]");
-    let h3_sel = sel("h3");
-    let intro_sel = sel("p.x-intro");
-    let span_sel = sel("span");
-    let p_sel = sel("p");
-    let price_sel = sel("div.price");
-    let em_sel = sel("em");
 
     let mut results = Vec::new();
     for child in ul.children() {
@@ -201,10 +164,10 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
         if li.value().name() != "li" {
             continue;
         }
-        let Some(a) = li.select(&a_sel).next() else {
+        let Some(a) = li.select(sel!("a[href]")).next() else {
             continue;
         };
-        let href = abs_fang_url(a.value().attr("href").unwrap_or(""), "m.fang.com");
+        let href = abs_url(a.value().attr("href").unwrap_or(""), "https://m.fang.com");
         if !href.contains("/xiaoqu/") {
             continue;
         }
@@ -228,7 +191,7 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
         }
 
         let name = li
-            .select(&h3_sel)
+            .select(sel!("h3"))
             .next()
             .map(|h| elem_text(h, ""))
             .unwrap_or_default();
@@ -242,9 +205,9 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
 
         let mut district = String::new();
         let mut bizcircle = String::new();
-        if let Some(intro) = li.select(&intro_sel).next() {
+        if let Some(intro) = li.select(sel!("p.x-intro")).next() {
             let spans: Vec<ElementRef<'_>> = intro
-                .select(&span_sel)
+                .select(sel!("span"))
                 .filter(|s| !s.value().classes().any(|c| c == "ico-star"))
                 .collect();
             if let Some(last_sp) = spans.last() {
@@ -261,7 +224,7 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
         let mut property_type = String::new();
         let mut build_year = String::new();
         let mut esf_hint = String::new();
-        for p in li.select(&p_sel) {
+        for p in li.select(sel!("p")) {
             if p.value().classes().any(|c| c == "x-intro") {
                 continue;
             }
@@ -282,11 +245,11 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
 
         let mut benchmark_price: Option<f64> = None;
         let mut mom_pct: Option<f64> = None;
-        if let Some(price_div) = li.select(&price_sel).next() {
-            if let Some(em) = price_div.select(&em_sel).next() {
+        if let Some(price_div) = li.select(sel!("div.price")).next() {
+            if let Some(em) = price_div.select(sel!("em")).next() {
                 benchmark_price = parse_float(&elem_text(em, ""));
             }
-            for sp in price_div.select(&span_sel) {
+            for sp in price_div.select(sel!("span")) {
                 let cls: String = sp.value().classes().collect::<Vec<_>>().join(" ");
                 if cls.contains("jt-") {
                     if let Some(val) = parse_float(&elem_text(sp, "")) {
@@ -318,6 +281,22 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
     results
 }
 
+fn contains_exact_number_token(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let left_ok = start == 0 || (!bytes[start - 1].is_ascii_digit() && bytes[start - 1] != b'.');
+        let right_ok = end == bytes.len() || (!bytes[end].is_ascii_digit() && bytes[end] != b'.');
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = end;
+    }
+    false
+}
+
 pub fn parse_fang_xiaoqu_detail(html: &str, newcode: &str, url: &str) -> BenchmarkInfo {
     let doc = Html::parse_document(html);
     let text = elem_text(doc.root_element(), " ");
@@ -328,7 +307,7 @@ pub fn parse_fang_xiaoqu_detail(html: &str, newcode: &str, url: &str) -> Benchma
         ..Default::default()
     };
 
-    if let Some(h1) = doc.select(&sel("h1")).next() {
+    if let Some(h1) = doc.select(sel!("h1")).next() {
         info.community_name = elem_text(h1, "");
     } else if let Some(c) = RE_TITLE_JS.captures(html) {
         info.community_name = c[1].trim().to_string();
@@ -337,14 +316,14 @@ pub fn parse_fang_xiaoqu_detail(html: &str, newcode: &str, url: &str) -> Benchma
     if let Some(c) = RE_REF_PRICE.captures(&text) {
         info.benchmark_price_sqm = c[1].parse::<f64>().ok();
         if let Ok(mut val) = c[2].parse::<f64>() {
-            let escaped = regex::escape(&c[2]);
-            let pat = format!(r#"(?i)class="([^"]*(?:down|dn|up)[^"]*)"[^>]*>[^<]*{escaped}"#);
-            if let Ok(re_arr) = Regex::new(&pat) {
-                if let Some(mc) = re_arr.captures(html) {
-                    let cls = mc[1].to_lowercase();
-                    if cls.contains("dn") || cls.contains("down") {
-                        val = -val.abs();
-                    }
+            let num_str = &c[2];
+            if let Some(mc) = RE_TREND_CLASS_TAG
+                .captures_iter(html)
+                .find(|mc| contains_exact_number_token(&mc[2], num_str))
+            {
+                let cls = mc[1].to_lowercase();
+                if cls.contains("dn") || cls.contains("down") {
+                    val = -val.abs();
                 }
             }
             info.benchmark_mom_pct = Some(val);
@@ -409,26 +388,17 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
     let doc = Html::parse_document(html);
 
     let mut total: i64 = 0;
-    if let Some(inp) = doc.select(&sel("input[data-id='total']")).next() {
+    if let Some(inp) = doc.select(sel!("input[data-id='total']")).next() {
         if let Some(v) = inp.value().attr("value") {
             total = v.trim().parse::<i64>().unwrap_or(0);
         }
     }
 
-    let Some(ul) = doc.select(&sel("ul#content")).next() else {
+    let Some(ul) = doc.select(sel!("ul#content")).next() else {
         return (Vec::new(), total);
     };
 
     let now = now_iso();
-    let a_sel = sel("a[href]");
-    let txt_sel = sel("div.txt");
-    let h3_sel = sel("h3");
-    let p_sel = sel("p");
-    let span_sel = sel("span");
-    let price_sel = sel("div.price");
-    let em_sel = sel("em");
-    let del_sel = sel("span.del-price");
-
     let mut records = Vec::new();
     for child in ul.children() {
         let Some(li) = ElementRef::wrap(child) else {
@@ -437,17 +407,17 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
         if li.value().name() != "li" || !li.value().classes().any(|c| c == "listhouse") {
             continue;
         }
-        let Some(a) = li.select(&a_sel).next() else {
+        let Some(a) = li.select(sel!("a[href]")).next() else {
             continue;
         };
-        let href = abs_fang_url(a.value().attr("href").unwrap_or(""), "m.fang.com");
+        let href = abs_url(a.value().attr("href").unwrap_or(""), "https://m.fang.com");
         let lid = extract_id_from_href(&href);
 
-        let Some(txt_div) = li.select(&txt_sel).next() else {
+        let Some(txt_div) = li.select(sel!("div.txt")).next() else {
             continue;
         };
         let title = txt_div
-            .select(&h3_sel)
+            .select(sel!("h3"))
             .next()
             .map(|h| elem_text(h, ""))
             .unwrap_or_default();
@@ -468,9 +438,9 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
         let mut orientation = String::new();
         let mut community_label = String::new();
 
-        if let Some(meta_p) = txt_div.select(&p_sel).next() {
+        if let Some(meta_p) = txt_div.select(sel!("p")).next() {
             let mut remaining = Vec::new();
-            for sp_el in meta_p.select(&span_sel) {
+            for sp_el in meta_p.select(sel!("span")) {
                 let sp = elem_text(sp_el, "");
                 if sp.is_empty() {
                     continue;
@@ -492,11 +462,11 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
 
         let mut total_price_wan: Option<f64> = None;
         let mut unit_price_sqm: Option<f64> = None;
-        if let Some(price_div) = txt_div.select(&price_sel).next() {
-            if let Some(em) = price_div.select(&em_sel).next() {
+        if let Some(price_div) = txt_div.select(sel!("div.price")).next() {
+            if let Some(em) = price_div.select(sel!("em")).next() {
                 total_price_wan = parse_float(&elem_text(em, ""));
             }
-            if let Some(del_p) = price_div.select(&del_sel).next() {
+            if let Some(del_p) = price_div.select(sel!("span.del-price")).next() {
                 unit_price_sqm = parse_float(&elem_text(del_p, ""));
             }
         }
@@ -516,10 +486,6 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: "fang_esf".to_string(),
             source_listing_id: lid,
@@ -528,15 +494,12 @@ pub fn parse_fang_esf_page(html: &str) -> (Vec<ListingRecord>, i64) {
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
             url: href,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
     (records, total)
@@ -550,27 +513,19 @@ pub fn parse_fang_zu_pc_page(html: &str) -> (Vec<ListingRecord>, usize) {
         .unwrap_or(1);
 
     let now = now_iso();
-    let dl_sel = sel("dl.list");
-    let dd_sel = sel("dd.info");
-    let title_p_sel = sel("p.title");
-    let a_sel = sel("a[href]");
-    let font15_sel = sel("p.font15");
-    let gray6_sel = sel("p.gray6");
-    let price_sel = sel("span.price");
-
     let mut records = Vec::new();
-    for dl in doc.select(&dl_sel) {
-        let Some(dd) = dl.select(&dd_sel).next() else {
+    for dl in doc.select(sel!("dl.list")) {
+        let Some(dd) = dl.select(sel!("dd.info")).next() else {
             continue;
         };
         let a = dd
-            .select(&title_p_sel)
+            .select(sel!("p.title"))
             .next()
-            .and_then(|tp| tp.select(&a_sel).next())
-            .or_else(|| dd.select(&a_sel).next());
+            .and_then(|tp| tp.select(sel!("a[href]")).next())
+            .or_else(|| dd.select(sel!("a[href]")).next());
         let Some(a) = a else { continue };
 
-        let href = abs_fang_url(a.value().attr("href").unwrap_or(""), "zu.fang.com");
+        let href = abs_url(a.value().attr("href").unwrap_or(""), "https://zu.fang.com");
         let lid = extract_id_from_href(&href);
         let title = a
             .value()
@@ -584,7 +539,7 @@ pub fn parse_fang_zu_pc_page(html: &str) -> (Vec<ListingRecord>, usize) {
         let mut area_sqm: Option<f64> = None;
         let mut orientation = String::new();
 
-        if let Some(f15) = dd.select(&font15_sel).next() {
+        if let Some(f15) = dd.select(sel!("p.font15")).next() {
             let raw = f15.text().collect::<Vec<_>>().join("|");
             for part_raw in raw.split('|') {
                 let part = clean_text(part_raw);
@@ -612,9 +567,9 @@ pub fn parse_fang_zu_pc_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         let mut community_label = String::new();
-        if let Some(g6) = dd.select(&gray6_sel).next() {
+        if let Some(g6) = dd.select(sel!("p.gray6")).next() {
             let a_texts: Vec<String> = g6
-                .select(&sel("a"))
+                .select(sel!("a"))
                 .map(|x| elem_text(x, ""))
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -624,7 +579,7 @@ pub fn parse_fang_zu_pc_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         let monthly_rent = dd
-            .select(&price_sel)
+            .select(sel!("span.price"))
             .next()
             .and_then(|sp| parse_float(&elem_text(sp, "")));
 
@@ -643,27 +598,21 @@ pub fn parse_fang_zu_pc_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "fang_zu".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
             orientation,
             rent_mode,
-            is_outlier: false,
             excluded_reason,
             url: href,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
     (records, total_pages)
@@ -681,50 +630,44 @@ pub fn parse_fang_zf_mobile_detail_area(html: &str) -> Option<f64> {
     None
 }
 
-pub fn parse_fang_zf_mobile_page(html: &str) -> Vec<ListingRecord> {
+fn parse_fang_zf_mobile_page(html: &str) -> Vec<ListingRecord> {
     let doc = Html::parse_document(html);
     let sec = doc
-        .select(&sel("section"))
+        .select(sel!("section"))
         .find(|s| s.value().classes().any(|c| c.contains("houseList2")));
     let Some(sec) = sec else {
         return Vec::new();
     };
 
     let reported_total: Option<usize> = doc
-        .select(&sel("input[data-id='total']"))
+        .select(sel!("input[data-id='total']"))
         .next()
         .and_then(|i| i.value().attr("value"))
         .and_then(|v| v.trim().parse::<usize>().ok());
 
     let now = now_iso();
-    let li_sel = sel("li");
-    let a_sel = sel("a[href]");
-    let txt_sel = sel("div.txt");
-    let h3_sel = sel("h3");
-    let em_sel = sel("div.price em");
-
     let mut records = Vec::new();
-    for li in sec.select(&li_sel) {
-        let Some(a) = li.select(&a_sel).next() else {
+    for li in sec.select(sel!("li")) {
+        let Some(a) = li.select(sel!("a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("");
         if href.contains("javascript:") || !href.contains("/zf/") {
             continue;
         }
-        let abs_url = abs_fang_url(href, "m.fang.com");
-        let lid = extract_id_from_href(&abs_url);
+        let url = abs_url(href, "https://m.fang.com");
+        let lid = extract_id_from_href(&url);
 
-        let txt_el = li.select(&txt_sel).next().unwrap_or(li);
+        let txt_el = li.select(sel!("div.txt")).next().unwrap_or(li);
         let txt = elem_text(txt_el, " | ");
         let title = li
-            .select(&h3_sel)
+            .select(sel!("h3"))
             .next()
             .map(|h| elem_text(h, ""))
             .unwrap_or_default();
 
         let mut monthly_rent = li
-            .select(&em_sel)
+            .select(sel!("div.price em"))
             .next()
             .and_then(|em| parse_float(&elem_text(em, "")));
         if monthly_rent.is_none() {
@@ -764,27 +707,20 @@ pub fn parse_fang_zf_mobile_page(html: &str) -> Vec<ListingRecord> {
         };
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "fang_zf".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
-            orientation: String::new(),
             rent_mode: rent_mode.to_string(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
 
         if let Some(rt) = reported_total {
@@ -796,14 +732,14 @@ pub fn parse_fang_zf_mobile_page(html: &str) -> Vec<ListingRecord> {
     records
 }
 
-pub struct FangCollector {
+pub(crate) struct FangCollector {
     http: Arc<PoliteHttpClient>,
     zu_pc_blocked: AtomicBool,
     mobile_blocked: AtomicBool,
 }
 
 impl FangCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
             zu_pc_blocked: AtomicBool::new(false),
@@ -811,20 +747,20 @@ impl FangCollector {
         }
     }
 
-    pub fn is_zu_pc_blocked(&self) -> bool {
+    pub(crate) fn is_zu_pc_blocked(&self) -> bool {
         self.zu_pc_blocked.load(Ordering::Relaxed)
     }
 
-    pub fn is_mobile_blocked(&self) -> bool {
+    pub(crate) fn is_mobile_blocked(&self) -> bool {
         self.mobile_blocked.load(Ordering::Relaxed)
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.zu_pc_blocked.store(false, Ordering::Relaxed);
         self.mobile_blocked.store(false, Ordering::Relaxed);
     }
 
-    pub fn search_communities(&self, city_code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
+    pub(crate) fn search_communities(&self, city_code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
         let stripped = keyword.trim();
         let mut candidates = vec![stripped.to_string()];
         for suf in DISCOVERY_SUFFIXES {
@@ -864,7 +800,7 @@ impl FangCollector {
         Ok(Vec::new())
     }
 
-    pub fn discover_district_hot_communities(
+    pub(crate) fn discover_district_hot_communities(
         &self,
         city_code: &str,
         district_query: &str,
@@ -898,18 +834,11 @@ impl FangCollector {
             let href = cap[1].trim();
             let name = clean_text(&cap[2]);
             if !name.is_empty() && name != "不限" {
-                let abs = if href.starts_with("http") {
-                    href.to_string()
-                } else if href.starts_with("//") {
-                    format!("https:{href}")
-                } else {
-                    format!("https://m.fang.com{href}")
-                };
+                let abs = abs_url(href, "https://m.fang.com");
                 biz_urls.push((name, abs));
             }
         }
 
-        // Resolve target base URLs
         let mut seed_urls: Vec<String> = Vec::new();
         if city_code == "fz" && q_raw.contains("高新") {
             // Fang's Fuzhou 高新区 tag (16764_30170) is empty; real Gaoxin projects live in these core bizcircles
@@ -961,7 +890,6 @@ impl FangCollector {
                 if seen_codes.contains(&code) || seen_names.contains(&name) {
                     continue;
                 }
-                // Skip pure parking/office/villa-only noise when building hot residential/apartment pool
                 let ptype = it
                     .get("property_type")
                     .and_then(|v| v.as_str())
@@ -987,7 +915,6 @@ impl FangCollector {
                 ((target_limit / 8) + 2).clamp(2, 8)
             };
 
-            // Fetch a small buffer (+30%) so we can prefer communities with active listings
             let fetch_cap = target_limit + (target_limit / 3).max(6);
             'outer: for page in 1..=max_pages {
                 let mut any_new_this_page = false;
@@ -1022,14 +949,12 @@ impl FangCollector {
             }
         }
 
-        // Keyword fallback if district/bizcircle wasn't directly listed in Fang's menu
         if collected.is_empty() && !q_raw.is_empty() {
             if let Ok(items) = self.search_communities(city_code, q_raw) {
                 push_items(items, &mut collected, &mut seen_codes, &mut seen_names);
             }
         }
 
-        // Prefer communities with active listings while preserving relative popularity rank
         let active_count = collected
             .iter()
             .filter(|v| v.get("esf_count").and_then(|x| x.as_u64()).unwrap_or(0) > 0)
@@ -1042,14 +967,13 @@ impl FangCollector {
         Ok(collected)
     }
 
-    pub fn fetch_market_price_history(
+    pub(crate) fn fetch_market_price_history(
         &self,
         city_code: &str,
         districts: &[String],
-    ) -> Result<Vec<(String, String, Vec<(String, f64, Option<i64>)>)>, HttpError> {
-        let mut results: Vec<(String, String, Vec<(String, f64, Option<i64>)>)> = Vec::new();
+    ) -> Result<Vec<MarketPriceSeries>, HttpError> {
+        let mut results: Vec<MarketPriceSeries> = Vec::new();
 
-        // 1. Citywide official 12-month secondhand price history
         let city_url = format!("https://m.fang.com/fangjia/{city_code}/");
         if let Ok(resp) = self.http.get(&city_url, true) {
             let pts = parse_fangjia_chart_series(&resp.text, true);
@@ -1062,7 +986,6 @@ impl FangCollector {
             }
         }
 
-        // 2. Discover district id table dynamically from {city_code}_list_pinggu/
         let root_url = format!("https://m.fang.com/fangjia/{city_code}_list_pinggu/");
         let mut dist_ids: Vec<(String, String)> = Vec::new();
         if let Ok(root_resp) = self.http.get(&root_url, true) {
@@ -1082,10 +1005,10 @@ impl FangCollector {
                 continue;
             }
             if city_code == "fz" && dist.contains("高新") {
-                // Fuzhou Gaoxin core bizcircles: 乌龙江大道 (16764_5364) + 南屿 (16764_10863)
+                const FZ_GAOXIN_BIZCIRCLE_IDS: [&str; 2] = ["16764_5364", "16764_10863"];
                 let mut by_ym: std::collections::BTreeMap<String, Vec<f64>> =
                     std::collections::BTreeMap::new();
-                for sub in ["16764_5364", "16764_10863"] {
+                for sub in FZ_GAOXIN_BIZCIRCLE_IDS {
                     let u = format!("https://m.fang.com/fangjia/fz_list_{sub}/");
                     if let Ok(r) = self.http.get(&u, true) {
                         for (ym, price, _) in parse_fangjia_chart_series(&r.text, false) {
@@ -1139,7 +1062,7 @@ impl FangCollector {
         Ok(results)
     }
 
-    pub fn fetch_benchmark(&self, city_code: &str, newcode: &str) -> Result<Option<BenchmarkInfo>, HttpError> {
+    pub(crate) fn fetch_benchmark(&self, city_code: &str, newcode: &str) -> Result<Option<BenchmarkInfo>, HttpError> {
         if newcode.trim().is_empty() {
             return Ok(None);
         }
@@ -1156,7 +1079,7 @@ impl FangCollector {
         Ok(Some(info))
     }
 
-    pub fn fetch_sale_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
@@ -1272,7 +1195,7 @@ impl FangCollector {
         Ok((dedup, meta))
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_rent_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
@@ -1339,7 +1262,7 @@ impl FangCollector {
                     }
                     pages_fetched = 1;
 
-                    let kw_norm = search_keyword.trim().replace(['·', ' '], "").to_lowercase();
+                    let kw_norm = norm_name(search_keyword.trim());
                     let mut seen_sigs: HashSet<(String, String, i64)> = HashSet::new();
                     for rec in &mut dedup {
                         if detail_enriched >= max_mobile_detail_enrich || self.is_mobile_blocked() {
@@ -1352,7 +1275,7 @@ impl FangCollector {
                         {
                             continue;
                         }
-                        let comm_norm = rec.community_label.replace(['·', ' '], "").to_lowercase();
+                        let comm_norm = norm_name(&rec.community_label);
                         if !comm_norm.is_empty() && !kw_norm.is_empty() && !comm_norm.contains(&kw_norm) {
                             continue;
                         }

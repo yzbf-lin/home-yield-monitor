@@ -1,23 +1,25 @@
 use crate::models::{BenchmarkInfo, Community, DailySnapshot, LianjiaSupplyInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::sources::canonical_source_id;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
-pub const MIN_AREA_SQM: f64 = 8.0;
-pub const MAX_AREA_SQM: f64 = 2000.0;
-pub const MIN_SALE_UNIT_SQM: f64 = 1500.0;
-pub const MAX_SALE_UNIT_SQM: f64 = 400_000.0;
-pub const MIN_RENT_MONTHLY: f64 = 200.0;
-pub const MAX_RENT_MONTHLY: f64 = 200_000.0;
-pub const MIN_RENT_UNIT_SQM: f64 = 4.0;
-pub const MAX_RENT_UNIT_SQM: f64 = 600.0;
+const MIN_AREA_SQM: f64 = 8.0;
+const MAX_AREA_SQM: f64 = 2000.0;
+const MIN_SALE_UNIT_SQM: f64 = 1500.0;
+const MAX_SALE_UNIT_SQM: f64 = 400_000.0;
+const MIN_RENT_MONTHLY: f64 = 200.0;
+const MAX_RENT_MONTHLY: f64 = 200_000.0;
+const MIN_RENT_UNIT_SQM: f64 = 4.0;
+const MAX_RENT_UNIT_SQM: f64 = 600.0;
 
-static RE_ROOMS_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+)\s*(?:室|房|居)").unwrap());
-static RE_ROOMS_CN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([一两二三四五六])\s*(?:室|房|居)").unwrap());
+static RE_ROOMS_NUM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+)\s*(?:室|房|居)").unwrap());
+static RE_ROOMS_CN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([一两二三四五六])\s*(?:室|房|居)").unwrap());
 
-pub fn round_digits(val: f64, digits: i32) -> f64 {
+pub(crate) fn round_digits(val: f64, digits: i32) -> f64 {
     if !val.is_finite() {
         return val;
     }
@@ -30,7 +32,7 @@ pub fn round_digits(val: f64, digits: i32) -> f64 {
     }
 }
 
-pub fn percentile(sorted_vals: &[f64], p: f64) -> f64 {
+fn percentile(sorted_vals: &[f64], p: f64) -> f64 {
     let n = sorted_vals.len();
     if n == 0 {
         return 0.0;
@@ -45,7 +47,7 @@ pub fn percentile(sorted_vals: &[f64], p: f64) -> f64 {
     sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
 }
 
-pub fn median_sorted(sorted_vals: &[f64]) -> Option<f64> {
+fn median_sorted(sorted_vals: &[f64]) -> Option<f64> {
     let n = sorted_vals.len();
     if n == 0 {
         return None;
@@ -57,7 +59,7 @@ pub fn median_sorted(sorted_vals: &[f64]) -> Option<f64> {
     }
 }
 
-pub fn median_of(vals: &[f64]) -> Option<f64> {
+pub(crate) fn median_of(vals: &[f64]) -> Option<f64> {
     if vals.is_empty() {
         return None;
     }
@@ -66,18 +68,18 @@ pub fn median_of(vals: &[f64]) -> Option<f64> {
     median_sorted(&s)
 }
 
-pub fn mean_of(vals: &[f64]) -> Option<f64> {
+pub(crate) fn mean_of(vals: &[f64]) -> Option<f64> {
     if vals.is_empty() {
         return None;
     }
     Some(vals.iter().sum::<f64>() / vals.len() as f64)
 }
 
-pub fn norm_name(s: &str) -> String {
+pub(crate) fn norm_name(s: &str) -> String {
     s.replace(['·', '•', ' '], "").to_lowercase()
 }
 
-pub fn extract_bedroom_count(rooms: &str, title: &str) -> Option<i32> {
+fn extract_bedroom_count(rooms: &str, title: &str) -> Option<i32> {
     for src in [rooms, title] {
         if let Some(caps) = RE_ROOMS_NUM.captures(src) {
             if let Ok(n) = caps[1].parse::<i32>() {
@@ -217,6 +219,125 @@ pub fn compute_net_yield(
     }
 }
 
+fn deduplicate_near_duplicates(
+    listings: &mut [ListingRecord],
+    mut ordered: Vec<usize>,
+    listing_type: &str,
+    deduped_count: &mut i64,
+) -> Vec<usize> {
+    ordered.sort_by_key(|&i| {
+        let t = &listings[i].title;
+        if t.contains("直卖") || t.contains("直租") {
+            0
+        } else {
+            1
+        }
+    });
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for idx in ordered {
+        let sig = dedup_signature(&listings[idx], listing_type);
+        if seen.contains(&sig) {
+            listings[idx].excluded_reason = "duplicate_listing".to_string();
+            *deduped_count += 1;
+        } else {
+            seen.insert(sig);
+            kept.push(idx);
+        }
+    }
+    kept
+}
+
+fn deduplicate_cross_source_listings(
+    listings: &mut [ListingRecord],
+    pass1_kept: Vec<usize>,
+    listing_type: &str,
+    deduped_count: &mut i64,
+) -> Vec<usize> {
+    let distinct_sources: HashSet<&'static str> = pass1_kept
+        .iter()
+        .map(|&i| canonical_source_id(&listings[i].source))
+        .collect();
+    if distinct_sources.len() <= 1 {
+        return pass1_kept;
+    }
+
+    let mut seen_cross: HashMap<(String, String, String), &'static str> = HashMap::new();
+    let mut kept = Vec::with_capacity(pass1_kept.len());
+    for idx in pass1_kept {
+        let rec = &listings[idx];
+        let cur_src = canonical_source_id(&rec.source);
+        let beds_k = extract_bedroom_count(&rec.rooms, &rec.title)
+            .map(|b| format!("{b}室"))
+            .unwrap_or_else(|| norm_name(&rec.rooms));
+        let cross_key = if listing_type == "sale" {
+            (
+                format!("{:.0}", rec.area_sqm.unwrap_or(0.0)),
+                format!("{:.1}", rec.total_price_wan.unwrap_or(0.0)),
+                beds_k,
+            )
+        } else {
+            (
+                format!("{:.0}", rec.area_sqm.unwrap_or(0.0)),
+                format!("{:.0}", rec.monthly_rent.unwrap_or(0.0)),
+                beds_k,
+            )
+        };
+        if let Some(&prev_src) = seen_cross.get(&cross_key) {
+            if prev_src != cur_src {
+                listings[idx].excluded_reason = "duplicate_listing".to_string();
+                *deduped_count += 1;
+                continue;
+            }
+        } else {
+            seen_cross.insert(cross_key, cur_src);
+        }
+        kept.push(idx);
+    }
+    kept
+}
+
+fn flag_iqr_outliers(
+    listings: &mut [ListingRecord],
+    candidate_indices: &[usize],
+    listing_type: &str,
+) {
+    if candidate_indices.len() < 6 {
+        return;
+    }
+    let mut metric_vals: Vec<f64> = candidate_indices
+        .iter()
+        .filter_map(|&i| {
+            if listing_type == "sale" {
+                listings[i].unit_price_sqm
+            } else {
+                listings[i].rent_per_sqm_month
+            }
+        })
+        .collect();
+    metric_vals.sort_by(|a, b| a.total_cmp(b));
+    let q1 = percentile(&metric_vals, 0.25);
+    let q3 = percentile(&metric_vals, 0.75);
+    let iqr = q3 - q1;
+    let med = median_sorted(&metric_vals).unwrap_or(0.0);
+    let margin = (iqr * 1.5).max(med * 0.25);
+    let lo_fence = q1 - margin;
+    let hi_fence = q3 + margin;
+
+    for &idx in candidate_indices {
+        let val = if listing_type == "sale" {
+            listings[idx].unit_price_sqm
+        } else {
+            listings[idx].rent_per_sqm_month
+        };
+        if let Some(v) = val {
+            if v < lo_fence || v > hi_fence {
+                listings[idx].is_outlier = true;
+            }
+        }
+    }
+}
+
 pub fn filter_and_flag_listings(
     mut listings: Vec<ListingRecord>,
     community: &Community,
@@ -312,134 +433,25 @@ pub fn filter_and_flag_listings(
         eligible_indices.push(idx);
     }
 
-    // Near-duplicate brokerage listing deduplication (owner-direct kept first)
     let mut deduped_count: i64 = 0;
     let candidate_indices: Vec<usize> = if community.dedup_similar && eligible_indices.len() > 1 {
-        let mut ordered = eligible_indices;
-        ordered.sort_by_key(|&i| {
-            let t = &listings[i].title;
-            if t.contains("直卖") || t.contains("直租") {
-                0
-            } else {
-                1
-            }
-        });
-        let mut seen = HashSet::new();
-        let mut pass1_kept = Vec::new();
-        for idx in ordered {
-            let sig = dedup_signature(&listings[idx], listing_type);
-            if seen.contains(&sig) {
-                listings[idx].excluded_reason = "duplicate_listing".to_string();
-                deduped_count += 1;
-            } else {
-                seen.insert(sig);
-                pass1_kept.push(idx);
-            }
-        }
-
-        // Pass 2: Cross-source normalized deduplication (only runs when >= 2 platforms contribute).
-        // Normalizes bedroom count (e.g. "2室1厅" vs "2室1厅1卫") and ignores differing short/full
-        // community labels since all candidates already matched the same target community.
-        // Never merges two listings from the SAME platform (preserving single-source precision).
-        let canonical_src = |s: &str| -> &'static str {
-            if s.starts_with("fang") {
-                "fang"
-            } else if s.starts_with("xingfuli") {
-                "xingfuli"
-            } else if s.starts_with("917fc") {
-                "917fc"
-            } else if s.starts_with("5i5j") {
-                "5i5j"
-            } else if s.starts_with("beike") {
-                "beike"
-            } else if s.starts_with("anjuke") {
-                "anjuke"
-            } else if s.starts_with("wuba") {
-                "wuba"
-            } else {
-                "other"
-            }
-        };
-        let distinct_sources: HashSet<&'static str> = pass1_kept
-            .iter()
-            .map(|&i| canonical_src(&listings[i].source))
-            .collect();
-
-        if distinct_sources.len() > 1 {
-            let mut seen_cross: HashMap<(String, String, String), &'static str> = HashMap::new();
-            let mut pass2_kept = Vec::with_capacity(pass1_kept.len());
-            for idx in pass1_kept {
-                let rec = &listings[idx];
-                let cur_src = canonical_src(&rec.source);
-                let beds_k = extract_bedroom_count(&rec.rooms, &rec.title)
-                    .map(|b| format!("{b}室"))
-                    .unwrap_or_else(|| norm_name(&rec.rooms));
-                let cross_key = if listing_type == "sale" {
-                    (
-                        format!("{:.0}", rec.area_sqm.unwrap_or(0.0)),
-                        format!("{:.1}", rec.total_price_wan.unwrap_or(0.0)),
-                        beds_k,
-                    )
-                } else {
-                    (
-                        format!("{:.0}", rec.area_sqm.unwrap_or(0.0)),
-                        format!("{:.0}", rec.monthly_rent.unwrap_or(0.0)),
-                        beds_k,
-                    )
-                };
-                if let Some(&prev_src) = seen_cross.get(&cross_key) {
-                    if prev_src != cur_src {
-                        listings[idx].excluded_reason = "duplicate_listing".to_string();
-                        deduped_count += 1;
-                        continue;
-                    }
-                } else {
-                    seen_cross.insert(cross_key, cur_src);
-                }
-                pass2_kept.push(idx);
-            }
-            pass2_kept
-        } else {
-            pass1_kept
-        }
+        let pass1_kept = deduplicate_near_duplicates(
+            &mut listings,
+            eligible_indices,
+            listing_type,
+            &mut deduped_count,
+        );
+        deduplicate_cross_source_listings(
+            &mut listings,
+            pass1_kept,
+            listing_type,
+            &mut deduped_count,
+        )
     } else {
         eligible_indices
     };
 
-    // Tukey IQR outlier flagging when sample size >= 6
-    if candidate_indices.len() >= 6 {
-        let mut metric_vals: Vec<f64> = candidate_indices
-            .iter()
-            .filter_map(|&i| {
-                if listing_type == "sale" {
-                    listings[i].unit_price_sqm
-                } else {
-                    listings[i].rent_per_sqm_month
-                }
-            })
-            .collect();
-        metric_vals.sort_by(|a, b| a.total_cmp(b));
-        let q1 = percentile(&metric_vals, 0.25);
-        let q3 = percentile(&metric_vals, 0.75);
-        let iqr = q3 - q1;
-        let med = median_sorted(&metric_vals).unwrap_or(0.0);
-        let margin = (iqr * 1.5).max(med * 0.25);
-        let lo_fence = q1 - margin;
-        let hi_fence = q3 + margin;
-
-        for &idx in &candidate_indices {
-            let val = if listing_type == "sale" {
-                listings[idx].unit_price_sqm
-            } else {
-                listings[idx].rent_per_sqm_month
-            };
-            if let Some(v) = val {
-                if v < lo_fence || v > hi_fence {
-                    listings[idx].is_outlier = true;
-                }
-            }
-        }
-    }
+    flag_iqr_outliers(&mut listings, &candidate_indices, listing_type);
 
     let mut clean: Vec<ListingRecord> = candidate_indices
         .iter()
@@ -470,16 +482,26 @@ fn count_excluded(records: &[ListingRecord]) -> HashMap<String, i64> {
     counts
 }
 
+#[derive(Default)]
+pub struct SnapshotContext<'a> {
+    pub benchmark: Option<&'a BenchmarkInfo>,
+    pub lianjia_benchmark: Option<&'a LianjiaSupplyInfo>,
+    pub extra_meta: Option<Map<String, Value>>,
+}
+
 pub fn compute_daily_snapshot(
     community: &Community,
     snapshot_date: &str,
     fetched_at: &str,
     sale_listings: Vec<ListingRecord>,
     rent_listings: Vec<ListingRecord>,
-    benchmark: Option<&BenchmarkInfo>,
-    lianjia: Option<&LianjiaSupplyInfo>,
-    extra_meta: Option<Map<String, Value>>,
+    context: SnapshotContext<'_>,
 ) -> (DailySnapshot, Vec<ListingRecord>) {
+    let SnapshotContext {
+        benchmark,
+        lianjia_benchmark: lianjia,
+        extra_meta,
+    } = context;
     let sale_raw = sale_listings.len() as i64;
     let rent_raw = rent_listings.len() as i64;
 

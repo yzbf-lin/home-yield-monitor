@@ -43,8 +43,6 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Resolve application paths cleanly whether launched from project root,
-    /// `src-tauri/target/release/`, or Windows Task Scheduler.
     pub fn resolve() -> Self {
         let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("home-viewer.exe"));
         let root_dir = Self::detect_root_dir(&exe_path);
@@ -87,7 +85,6 @@ impl AppPaths {
             }
         }
 
-        // 1. Portable / dev-workspace detection (project_root/home-viewer.exe or target/{debug,release}/)
         if let Some(exe_dir) = exe_path.parent() {
             for anc in exe_dir.ancestors().take(5) {
                 if anc.join("data").join("home_viewer.db").exists()
@@ -108,8 +105,6 @@ impl AppPaths {
             }
         }
 
-        // 2. Installed desktop app bundle (macOS /Applications/*.app or Windows Program Files / NSIS / MSI):
-        // always store SQLite DB & logs in a guaranteed writable per-user application data directory.
         Self::default_user_data_root().unwrap_or_else(|| {
             std::env::current_dir()
                 .ok()
@@ -121,7 +116,7 @@ impl AppPaths {
     fn default_user_data_root() -> Option<PathBuf> {
         #[cfg(target_os = "macos")]
         {
-            return std::env::var("HOME")
+            std::env::var("HOME")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(|h| {
@@ -129,15 +124,15 @@ impl AppPaths {
                         .join("Library")
                         .join("Application Support")
                         .join("com.homeviewer.desktop")
-                });
+                })
         }
         #[cfg(target_os = "windows")]
         {
-            return std::env::var("LOCALAPPDATA")
+            std::env::var("LOCALAPPDATA")
                 .or_else(|_| std::env::var("APPDATA"))
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .map(|base| PathBuf::from(base).join("HomeViewer"));
+                .map(|base| PathBuf::from(base).join("HomeViewer"))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
@@ -146,10 +141,10 @@ impl AppPaths {
                     return Some(PathBuf::from(xdg).join("home-viewer"));
                 }
             }
-            return std::env::var("HOME")
+            std::env::var("HOME")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .map(|h| PathBuf::from(h).join(".local").join("share").join("home-viewer"));
+                .map(|h| PathBuf::from(h).join(".local").join("share").join("home-viewer"))
         }
     }
 
@@ -190,7 +185,6 @@ pub fn append_log(log_path: &Path, level: &str, msg: &str) {
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    // Lightweight rotation at 2MB
     if let Ok(meta) = fs::metadata(log_path) {
         if meta.len() > 2 * 1024 * 1024 {
             let bak = log_path.with_extension("log.1");

@@ -1,9 +1,9 @@
 use crate::config::{AppPaths, DEFAULT_SCHEDULE_TIME, TASK_NAME};
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Command;
+use std::sync::LazyLock;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -11,7 +11,8 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-static RE_HHMM: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([01]?\d|2[0-3]):([0-5]\d)$").unwrap());
+static RE_HHMM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([01]?\d|2[0-3]):([0-5]\d)$").unwrap());
 
 fn validate_hhmm(time_str: &str) -> Result<String, String> {
     let trimmed = time_str.trim();
@@ -212,8 +213,7 @@ $actArg = if ($t.Actions.Count -gt 0) {{ [string]$t.Actions[0].Arguments }} else
         if let Some(json_line) = stdout
             .lines()
             .map(|l| l.trim())
-            .filter(|l| l.starts_with('{'))
-            .last()
+            .rfind(|l| l.starts_with('{'))
         {
             if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json_line) {
                 if let Some(base_map) = base.as_object_mut() {

@@ -26,10 +26,19 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
 
+fn init_service_or_exit(paths: AppPaths) -> HomeViewerService {
+    match HomeViewerService::new(paths) {
+        Ok(svc) => svc,
+        Err(e) => {
+            eprintln!("Service init error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // 0. Detached self-update helper mode (runs before DB/Tauri init so zero file locks are held)
     if has_flag(&args, "--apply-update") {
         let pid: u32 = arg_value(&args, "--pid")
             .and_then(|s| s.parse().ok())
@@ -58,7 +67,6 @@ fn main() {
 
     let paths = AppPaths::resolve();
 
-    // 1. Silent scheduled sync mode (invoked by Windows Task Scheduler with zero console popup)
     if has_flag(&args, "--sync-silent") || has_flag(&args, "--sync") {
         let force = has_flag(&args, "--force");
         let source_override = arg_value(&args, "--source");
@@ -70,6 +78,7 @@ fn main() {
         let log_path = paths.daily_log_path();
         match HomeViewerService::new(paths.clone()) {
             Ok(svc) => {
+                let _ = svc.recover_stale_sync_runs(home_viewer_lib::db::SyncRecoveryPolicy::StaleOnly);
                 if let Some(ref src_mode) = source_override {
                     let _ = svc.update_source_config(&serde_json::json!({ "strategy": src_mode }));
                 }
@@ -94,16 +103,13 @@ fn main() {
         }
     }
 
-    // 2. Built-in Rust HTTP dashboard preview server (`home-viewer.exe --serve [--port 8765]`)
     if has_flag(&args, "--serve") {
         let host = arg_value(&args, "--host").unwrap_or_else(|| DEFAULT_HOST.to_string());
         let port = arg_value(&args, "--port")
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(DEFAULT_PORT);
-        let auto_catchup = !has_flag(&args, "--no-catchup");
-        let svc = Arc::new(
-            HomeViewerService::new(paths).expect("failed to initialize HomeViewerService"),
-        );
+        let auto_catchup = has_flag(&args, "--auto-catchup");
+        let svc = Arc::new(init_service_or_exit(paths));
         if let Err(e) = run_http_server(svc, Some(&host), Some(port), auto_catchup) {
             eprintln!("Server error: {e}");
             std::process::exit(1);
@@ -111,7 +117,6 @@ fn main() {
         return;
     }
 
-    // 3. Windows shortcut management
     if has_flag(&args, "--install-shortcut") {
         let res = install_desktop_shortcuts(
             &paths,
@@ -131,7 +136,6 @@ fn main() {
         return;
     }
 
-    // 4. Windows Task Scheduler management
     if let Some(action) = arg_value(&args, "--schedule") {
         let res = match action.as_str() {
             "install" => {
@@ -147,17 +151,20 @@ fn main() {
         return;
     }
 
-    // 5. Preset import (`--preset fuzhou-core`)
     if let Some(preset_name) = arg_value(&args, "--preset") {
         if preset_name == "fuzhou-core" {
-            let svc = HomeViewerService::new(paths).expect("init service");
-            let res = install_fuzhou_core_preset(&svc).expect("install preset");
-            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            let svc = init_service_or_exit(paths);
+            match install_fuzhou_core_preset(&svc) {
+                Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()),
+                Err(e) => {
+                    eprintln!("Preset install error: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }
 
-    // 5b. Expand one or more districts to Top-N hot communities (`--expand-districts 高新区,仓山区 --city 福州 --limit 20 [--sync]`)
     if let Some(dist_csv) = arg_value(&args, "--expand-districts") {
         let city = arg_value(&args, "--city").unwrap_or_else(|| "福州".to_string());
         let limit: usize = arg_value(&args, "--limit")
@@ -165,11 +172,11 @@ fn main() {
             .unwrap_or(20)
             .clamp(5, 50);
         let do_sync = has_flag(&args, "--sync");
-        let svc = HomeViewerService::new(paths).expect("init service");
+        let svc = init_service_or_exit(paths);
         let mut report = Vec::new();
         let mut all_added_ids: Vec<i64> = Vec::new();
 
-        for raw_dist in dist_csv.split(|c| c == ',' || c == '，') {
+        for raw_dist in dist_csv.split([',', '，']) {
             let dist = raw_dist.trim();
             if dist.is_empty() {
                 continue;
@@ -272,22 +279,22 @@ fn main() {
         return;
     }
 
-    // 5c. Sync official 12-month monthly price benchmarks (`--sync-history`)
     if has_flag(&args, "--sync-history") {
-        let force = has_flag(&args, "--force") || true;
-        let svc = HomeViewerService::new(paths).expect("init service");
-        let res = svc
-            .sync_market_price_history(force)
-            .expect("sync market history");
-        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        let svc = init_service_or_exit(paths);
+        match svc.sync_market_price_history(true) {
+            Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()),
+            Err(e) => {
+                eprintln!("Sync market history error: {e}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
-    // 5d. Live multi-source connectivity & sample probe (`--probe-sources --city 福州 --keyword 中海寰宇`)
     if has_flag(&args, "--probe-sources") {
         let city = arg_value(&args, "--city").unwrap_or_else(|| "福州".to_string());
         let keyword = arg_value(&args, "--keyword").unwrap_or_else(|| "中海寰宇".to_string());
-        let svc = HomeViewerService::new(paths).expect("init service");
+        let svc = init_service_or_exit(paths);
         match svc.probe_sources(&city, &keyword) {
             Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()),
             Err(e) => {
@@ -298,7 +305,6 @@ fn main() {
         return;
     }
 
-    // 6. Status summary (`--status`)
     if has_flag(&args, "--status") {
         let out = serde_json::json!({
             "desktop": get_desktop_status(&paths),
@@ -308,6 +314,5 @@ fn main() {
         return;
     }
 
-    // Default: Launch native Tauri v2 WebView2 Desktop App!
     run_desktop_app(paths);
 }

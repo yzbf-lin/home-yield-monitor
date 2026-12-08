@@ -24,6 +24,7 @@
         "rose-pine:light": "#faf4ed",
         "rose-pine:dark": "#191724"
       };
+      window.__HV_THEME_CHROME = CHROME;
       try {
         var mode = localStorage.getItem("hv_theme_mode") || "light";
         var palette = localStorage.getItem("hv_theme_palette") || "tailwind-emerald";
@@ -52,7 +53,6 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- Ambient Liquid Refraction Canvas -->
   <div class="ambient-canvas" aria-hidden="true">
     <div class="liquid-orb orb-jade"></div>
     <div class="liquid-orb orb-river"></div>
@@ -61,7 +61,6 @@
   </div>
 
   <div class="app-shell">
-    <!-- Single Unified Seamless Chrome Bar (Titlebar + Primary Navigation + Actions + Window Controls) -->
     <header class="chrome-bar" id="desktopTitlebar" role="banner">
       <div class="chrome-left">
         <div class="chrome-brand" data-tauri-drag-region>
@@ -105,18 +104,17 @@
         </nav>
       </div>
 
-      <!-- Flexible Drag Region (Double-click to Maximize/Restore) -->
-      <div class="chrome-drag" id="dtbDragSpacer" data-tauri-drag-region title="按住拖动窗口 · 双击最大化或还原">
+      <div class="chrome-drag" data-tauri-drag-region title="按住拖动窗口 · 双击最大化或还原">
         <span class="chrome-meta-pill" id="todaySubtitle" data-tauri-drag-region>载入中…</span>
       </div>
 
       <div class="chrome-right">
-        <button type="button" class="status-pill glass-pill chrome-pill" id="btnOpenSources" title="切换采集数据源、配置主备优先级与多源实时探活">
+        <button type="button" class="status-pill chrome-pill" id="btnOpenSources" title="切换采集数据源、配置主备优先级与多源实时探活">
           <span class="status-dot on" id="sourceDot"></span>
           <span id="sourcePillText">智能主备</span>
         </button>
 
-        <button type="button" class="status-pill glass-pill chrome-pill" id="btnOpenSchedule" title="配置每日无感自动更新">
+        <button type="button" class="status-pill chrome-pill" id="btnOpenSchedule" title="配置每日无感自动更新">
           <span class="status-dot" id="scheduleDot"></span>
           <span id="schedulePillText">定时</span>
         </button>
@@ -154,24 +152,23 @@
             </svg>
           </button>
 
-          <!-- Floating Liquid Glass Theme & Palette Popover -->
           <div class="theme-popover glass-popover hidden" id="themePopover" role="dialog" aria-label="外观与主流配色设置">
-            <div class="theme-pop-section">
+            <div>
               <div class="theme-pop-head">
                 <span class="theme-pop-title">外观模式</span>
                 <span class="theme-pop-badge" id="themeResolvedBadge">亮色</span>
               </div>
               <div class="segmented segmented-full" id="themeModeTabs" role="tablist" aria-label="切换亮暗模式">
                 <span class="seg-glider" aria-hidden="true"></span>
-                <button type="button" class="seg-btn active" data-tmode="light">亮色</button>
-                <button type="button" class="seg-btn" data-tmode="dark">深色</button>
-                <button type="button" class="seg-btn" data-tmode="system">跟随系统</button>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-tmode="light">亮色</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-tmode="dark">深色</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-tmode="system">跟随系统</button>
               </div>
             </div>
 
             <div class="theme-pop-divider"></div>
 
-            <div class="theme-pop-section">
+            <div>
               <div class="theme-pop-head">
                 <span class="theme-pop-title">主流官方配色</span>
                 <span class="theme-pop-hint">均取自公认设计体系</span>
@@ -191,7 +188,6 @@
           <span>+ 添加</span>
         </button>
 
-        <!-- Settings Quick Entry (with live update badge) -->
         <button
           type="button"
           class="btn-chrome-icon btn-settings-entry"
@@ -207,12 +203,10 @@
           <span class="update-dot hidden" id="settingsUpdateDot" aria-hidden="true"></span>
         </button>
 
-        <!-- Consolidated App Menu Dropdown -->
-        <div class="dtb-menu-group" id="appMenuGroup" data-menu="app">
+        <div class="dtb-menu-group" data-menu="app">
           <button
             type="button"
             class="btn-chrome-icon"
-            id="btnAppMenu"
             data-menu-trigger="app"
             aria-haspopup="menu"
             aria-expanded="false"
@@ -223,7 +217,7 @@
               <path d="M3 4.5h10M3 8h10M3 11.5h10" />
             </svg>
           </button>
-          <div class="dtb-dropdown dtb-dropdown-right hidden" role="menu" data-menu-panel="app">
+          <div class="dtb-dropdown dtb-dropdown-right hidden" role="menu">
             <div class="dtb-section-label">数据与导出</div>
             <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-sources">
               <span class="dtb-item-check" aria-hidden="true"></span>
@@ -252,7 +246,7 @@
             </button>
             <button type="button" class="dtb-item" role="menuitem" data-menu-action="export-all-csv">
               <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">导出全部 52 项 CSV</span>
+              <span class="dtb-item-label">导出全部小区 CSV</span>
               <span class="dtb-item-kbd"></span>
             </button>
             <button type="button" class="dtb-item" role="menuitemcheckbox" aria-checked="false" data-menu-action="toggle-excluded" id="menuItemExcluded">
@@ -296,7 +290,6 @@
           </div>
         </div>
 
-        <!-- Frameless Window Controls (Shown only in Tauri Desktop Mode) -->
         <div class="dtb-controls tauri-only" aria-label="窗口控制">
           <span class="chrome-sep chrome-sep-win" aria-hidden="true"></span>
           <button type="button" class="dtb-win-btn dtb-pin-btn" id="btnWinPin" title="窗口始终置顶" aria-pressed="false" aria-label="窗口始终置顶">
@@ -327,14 +320,13 @@
       </div>
     </header>
 
-    <div class="sync-banner glass-banner hidden" id="syncBanner" role="status" aria-live="polite">
+    <div class="sync-banner hidden" id="syncBanner" role="status" aria-live="polite">
       <span class="spinner" aria-hidden="true"></span>
       <span id="syncBannerText">正在采集最新公开房源数据…</span>
       <span class="sync-platform-pills" id="syncPlatformPills"></span>
       <button type="button" class="sync-alert-pill hidden" id="syncAlertBadge" title="点击查看实时数据源健康与告警详情"></button>
     </div>
 
-    <!-- Full-Viewport Locked Two-Pane Workspace (Zero Outer Scroll) -->
     <main class="workspace">
       <aside class="sidebar glass-panel" aria-label="监控小区清单">
         <div class="sidebar-head">
@@ -367,7 +359,7 @@
         </div>
 
         <div class="sidebar-foot">
-          <div class="foot-meta" id="lastRunSummary">尚无采集记录</div>
+          <div id="lastRunSummary">尚无采集记录</div>
           <div class="foot-links">
             <a href="/api/export?format=csv" class="text-link" download>导出 CSV</a>
             <button type="button" class="text-link" id="btnOpenScheduleFoot">更新日志</button>
@@ -377,17 +369,15 @@
         </div>
       </aside>
 
-      <section class="detail-pane" id="detailPane" aria-live="polite">
+      <section class="detail-pane" aria-live="polite">
         <div class="empty-state glass-panel hidden" id="emptyState">
           <h2>选择左侧小区查看租售比研报</h2>
           <p>或点击右上角「+ 添加」，支持全国 600+ 城市任意住宅与公寓小区。</p>
         </div>
 
-        <!-- VIEW 1: Macro Homepage — Big-Picture Rent-to-Sale Stats & Trends -->
         <div class="pane-view view-stage" id="overviewContent">
           <div class="pane-scroll">
-            <!-- Core 4-KPI Macro Strip -->
-            <div class="valuation-strip glass-lens specular-surface" id="overviewHeroStrip">
+            <div class="valuation-strip specular-surface">
               <div class="metric-cell metric-primary">
                 <span class="metric-label" id="ovGrossLabel">全城中位毛租售比</span>
                 <div class="metric-value-row">
@@ -411,38 +401,36 @@
                 </div>
                 <span class="metric-sub tabular" id="ovMedRentSub">整租中位 — · 月租售比 —</span>
               </div>
-              <div class="metric-cell metric-clickable" id="ovTopYieldCard" title="点击直达全城最高回报赛道研报">
+              <div class="metric-cell metric-clickable" id="ovTopYieldCard" role="button" tabindex="0" title="点击直达全城最高回报赛道研报">
                 <span class="metric-label">领跑区域 · 最高回报赛道</span>
                 <div class="metric-value-row">
                   <strong class="metric-value tabular" id="ovTopYield">—</strong>
-                  <span class="segment-tag glass-chip" id="ovTopDistrict">—</span>
+                  <span class="segment-tag" id="ovTopDistrict">—</span>
                 </div>
                 <span class="metric-sub" id="ovTopYieldName">—</span>
               </div>
             </div>
 
-            <!-- Homepage Hero Focus: Macro Rent-to-Sale Ratio Trend & Distribution -->
             <section class="panel glass-panel specular-surface macro-trend-panel" aria-label="租售比核心趋势与分布">
               <div class="panel-head">
                 <div>
                   <div class="panel-title-row">
                     <h3 id="macroTrendTitle">全城租售比走势与回报结构</h3>
-                    <span class="segment-tag glass-chip" id="macroScopeTag">全城 52 项</span>
+                    <span class="segment-tag" id="macroScopeTag">全城 52 项</span>
                   </div>
                   <p class="panel-desc" id="macroTrendDesc">每日自动沉淀毛/净租售比中位轨迹，并对照国债 2.0% / 商贷 3.1% / 均衡线 4.0% 参照刻度</p>
                 </div>
-                <div class="segmented glass-segmented" id="macroTrendTabs" role="tablist">
+                <div class="segmented" id="macroTrendTabs" role="tablist">
                   <span class="seg-glider" aria-hidden="true"></span>
-                  <button type="button" class="seg-btn active" data-mtab="yield_trend">租售比趋势</button>
-                  <button type="button" class="seg-btn" data-mtab="price_12m">近12月房价</button>
-                  <button type="button" class="seg-btn" data-mtab="district_trend">分区域对比</button>
-                  <button type="button" class="seg-btn" data-mtab="price_trend">售租单价</button>
+                  <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-mtab="yield_trend">租售比趋势</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="price_12m">近12月房价</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="district_trend">分区域对比</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="price_trend">售租单价</button>
                 </div>
               </div>
               <div class="macro-chart-body" id="macroChartBox"></div>
             </section>
 
-            <!-- Compact Two-Column Actionable Macro Grid -->
             <div class="macro-split-grid">
               <section class="panel glass-panel specular-surface" aria-label="核心区域租售比速览">
                 <div class="panel-head-inline">
@@ -463,15 +451,14 @@
           </div>
         </div>
 
-        <!-- VIEW 2: Districts Deep Comparison -->
         <div class="pane-view view-stage hidden" id="districtsContent">
-          <div class="pane-subhead glass-header">
-            <div class="detail-title-group">
+          <div class="pane-subhead">
+            <div>
               <div class="detail-title-line">
-                <h2 id="overviewTitle">福州核心五区租售比横向对比</h2>
-                <span class="segment-tag glass-chip" id="overviewCountTag">—</span>
+                <h2>福州核心五区租售比横向对比</h2>
+                <span class="segment-tag" id="overviewCountTag">—</span>
               </div>
-              <p class="detail-location" id="overviewSub">点击任意区域行即可筛选左侧楼盘清单，点击最高回报代表盘直接进入单盘研报</p>
+              <p class="detail-location">点击任意区域行即可筛选左侧楼盘清单，点击最高回报代表盘直接进入单盘研报</p>
             </div>
             <div class="detail-controls">
               <span class="panel-note" id="districtCompareNote">—</span>
@@ -490,7 +477,7 @@
 
             <section class="panel glass-panel specular-surface" aria-label="各区域近12月官方月度房价走势">
               <div class="panel-head-inline">
-                <h3>近 12 个月官方月度二手房价参考走势 <span class="segment-tag glass-chip">外部月度参考口径</span></h3>
+                <h3>近 12 个月官方月度二手房价参考走势 <span class="segment-tag">外部月度参考口径</span></h3>
                 <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshMarketHistory">刷新月度历史</button>
               </div>
               <div id="districtPriceHistoryBox"></div>
@@ -501,7 +488,7 @@
                 <h3>各区域核心指标矩阵</h3>
                 <span class="panel-note">均以各区域内有效楼盘中位数汇总</span>
               </div>
-              <div class="table-scroll glass-table-wrap">
+              <div class="glass-table-wrap">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -523,29 +510,28 @@
           </div>
         </div>
 
-        <!-- VIEW 3: Full 52-Compound Leaderboard -->
         <div class="pane-view view-stage hidden" id="leaderboardContent">
-          <div class="pane-subhead glass-header">
-            <div class="detail-title-group">
+          <div class="pane-subhead">
+            <div>
               <div class="detail-title-line">
                 <h2 id="leaderboardTitle">监控楼盘租售比排行榜</h2>
               </div>
               <p class="detail-location">与左侧区域标签及搜索词实时联动，点击任意楼盘行下钻单盘研报</p>
             </div>
             <div class="detail-controls">
-              <div class="segmented glass-segmented" id="lbSortTabs" role="tablist">
+              <div class="segmented" id="lbSortTabs" role="tablist">
                 <span class="seg-glider" aria-hidden="true"></span>
-                <button type="button" class="seg-btn active" data-lbsort="gross_desc">毛租售比 ↓</button>
-                <button type="button" class="seg-btn" data-lbsort="net_desc">净租售比 ↓</button>
-                <button type="button" class="seg-btn" data-lbsort="sale_asc">售单价 ↑</button>
-                <button type="button" class="seg-btn" data-lbsort="rent_desc">租单价 ↓</button>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-lbsort="gross_desc">毛租售比 ↓</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="net_desc">净租售比 ↓</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="sale_asc">售单价 ↑</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="rent_desc">租单价 ↓</button>
               </div>
               <a class="btn btn-glass btn-sm" href="/api/export?format=csv" download>导出 CSV</a>
             </div>
           </div>
 
           <div class="pane-scroll pane-scroll-table">
-            <div class="table-scroll glass-table-wrap table-fill">
+            <div class="glass-table-wrap table-fill">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -566,17 +552,15 @@
           </div>
         </div>
 
-        <!-- VIEW 4: Single Community Deep-Dive with Secondary Sub-Tabs -->
         <div class="pane-view view-stage hidden" id="detailContent">
-          <!-- Fixed Community Header -->
-          <div class="pane-subhead glass-header detail-subhead">
-            <div class="detail-title-group">
+          <div class="pane-subhead detail-subhead">
+            <div>
               <div class="detail-title-line">
                 <h2 id="detailName">—</h2>
-                <span class="segment-tag glass-chip" id="detailSegment">—</span>
-                <span class="segment-tag glass-chip hidden" id="detailRoomTag"></span>
-                <span class="segment-tag glass-chip hidden" id="detailDedupTag">已合并重复铺房</span>
-                <span class="segment-tag glass-chip hidden" id="detailSourceTag" title="当前快照实际采集数据源"></span>
+                <span class="segment-tag" id="detailSegment">—</span>
+                <span class="segment-tag hidden" id="detailRoomTag"></span>
+                <span class="segment-tag hidden" id="detailDedupTag">已合并重复铺房</span>
+                <span class="segment-tag hidden" id="detailSourceTag" title="当前快照实际采集数据源"></span>
                 <span class="paused-tag hidden" id="detailPausedTag">已暂停自动采集</span>
               </div>
               <p class="detail-location" id="detailLocation">—</p>
@@ -591,21 +575,18 @@
             </div>
           </div>
 
-          <!-- Secondary Sub-Tab Strip for Clean Content Segmentation -->
           <div class="detail-subnav">
-            <div class="segmented glass-segmented" id="detailSubTabs" role="tablist" aria-label="单盘研报分区">
+            <div class="segmented" id="detailSubTabs" role="tablist" aria-label="单盘研报分区">
               <span class="seg-glider" aria-hidden="true"></span>
-              <button type="button" class="seg-btn active" data-dtab="trend">趋势与收益率刻度</button>
-              <button type="button" class="seg-btn" data-dtab="netlab">净回报测算假设</button>
-              <button type="button" class="seg-btn" data-dtab="audit">房源审计与基准</button>
+              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-dtab="trend">趋势与收益率刻度</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="netlab">净回报测算假设</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="audit">房源审计与基准</button>
             </div>
             <span class="panel-note" id="rulerVerdict">—</span>
           </div>
 
-          <!-- Independently Scrollable Detail Body -->
           <div class="pane-scroll">
-            <!-- Always-Visible 4-Metric Valuation Lens -->
-            <div class="valuation-strip glass-lens specular-surface" id="valuationStrip">
+            <div class="valuation-strip specular-surface">
               <div class="metric-cell metric-primary">
                 <span class="metric-label">毛年化租售比（挂牌口径）</span>
                 <div class="metric-value-row">
@@ -640,7 +621,6 @@
               </div>
             </div>
 
-            <!-- Sub-Tab 1: Trend Chart & Yield Benchmark Ruler -->
             <div class="detail-subpanel" id="detailTabTrend">
               <section class="panel glass-panel" aria-label="每日走势">
                 <div class="panel-head">
@@ -648,20 +628,20 @@
                     <h3>每日租售比与价格走势</h3>
                     <p class="panel-desc" id="trendSubtitle">按日沉淀快照，持续观察毛/净租售比与挂牌价变动</p>
                   </div>
-                  <div class="segmented glass-segmented" id="trendMetricTabs" role="tablist">
+                  <div class="segmented" id="trendMetricTabs" role="tablist">
                     <span class="seg-glider" aria-hidden="true"></span>
-                    <button type="button" class="seg-btn active" data-metric="annual_yield_pct">毛租售比</button>
-                    <button type="button" class="seg-btn" data-metric="net_annual_yield_pct">净租售比</button>
-                    <button type="button" class="seg-btn" data-metric="sale_unit_median">售单价</button>
-                    <button type="button" class="seg-btn" data-metric="rent_unit_median">租单价</button>
-                    <button type="button" class="seg-btn" data-metric="price_to_monthly_rent">租售比 1:N</button>
-                    <button type="button" class="seg-btn" data-metric="district_12m_price">所在区12月房价</button>
+                    <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-metric="annual_yield_pct">毛租售比</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="net_annual_yield_pct">净租售比</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="sale_unit_median">售单价</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="rent_unit_median">租单价</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="price_to_monthly_rent">租售比 1:N</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="district_12m_price">所在区12月房价</button>
                   </div>
                 </div>
                 <div class="chart-box" id="trendChartBox"></div>
               </section>
 
-              <section class="panel glass-panel ruler-panel specular-surface" aria-label="收益率参照刻度">
+              <section class="panel glass-panel specular-surface" aria-label="收益率参照刻度">
                 <div class="panel-head-inline">
                   <h3>年化租售比参照刻度 <span class="ruler-legend"><i class="leg-gross"></i>毛回报 <i class="leg-net"></i>净回报</span></h3>
                   <span class="panel-note">对照 10 年国债 2.0% · 商贷 3.1% · 均衡线 4.0%</span>
@@ -688,7 +668,6 @@
               </section>
             </div>
 
-            <!-- Sub-Tab 2: Interactive Net Return Lab -->
             <div class="detail-subpanel hidden" id="detailTabNetlab">
               <section class="panel glass-panel specular-surface" aria-label="净回报参数测算">
                 <div class="panel-head-inline">
@@ -717,20 +696,19 @@
                     <input type="number" step="0.5" min="0" max="30" id="npTxCost" />
                     <em>%</em>
                   </label>
-                  <button type="submit" class="btn btn-liquid-primary btn-sm" id="btnSaveNetParams">保存并重算历史</button>
+                  <button type="submit" class="btn btn-liquid-primary btn-sm">保存并重算历史</button>
                 </form>
                 <div class="net-waterfall-grid" id="netWaterfallBox"></div>
               </section>
             </div>
 
-            <!-- Sub-Tab 3: Listings Audit & Benchmark -->
             <div class="detail-subpanel hidden" id="detailTabAudit">
               <section class="panel glass-panel" aria-label="底层样本审计">
                 <div class="panel-head">
                   <div class="tabs" id="auditTabs" role="tablist">
-                    <button type="button" class="tab-btn active" data-tab="sale">在售二手房样本 <span class="tab-cnt" id="tabSaleCnt">0</span></button>
-                    <button type="button" class="tab-btn" data-tab="rent">整租房源样本 <span class="tab-cnt" id="tabRentCnt">0</span></button>
-                    <button type="button" class="tab-btn" data-tab="benchmark">小区基准与口径说明</button>
+                    <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="sale">在售二手房样本 <span class="tab-cnt" id="tabSaleCnt">0</span></button>
+                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="rent">整租房源样本 <span class="tab-cnt" id="tabRentCnt">0</span></button>
+                    <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="benchmark">小区基准与口径说明</button>
                   </div>
                   <label class="checkbox-inline" id="chkExcludedWrap">
                     <input type="checkbox" id="chkIncludeExcluded" />
@@ -740,8 +718,8 @@
 
                 <div id="auditListingsView">
                   <div class="scatter-wrap glass-inset" id="scatterChartBox"></div>
-                  <div class="table-scroll glass-table-wrap">
-                    <table class="data-table" id="listingsTable">
+                  <div class="glass-table-wrap">
+                    <table class="data-table">
                       <thead id="listingsThead"></thead>
                       <tbody id="listingsTbody"></tbody>
                     </table>
@@ -756,13 +734,12 @@
           </div>
         </div>
 
-        <!-- VIEW 5: Settings & App Update Center (Inspired by Service Console) -->
         <div class="pane-view view-stage hidden" id="settingsContent" aria-labelledby="settingsHeading">
-          <div class="pane-subhead glass-header">
-            <div class="detail-title-group">
+          <div class="pane-subhead">
+            <div>
               <div class="detail-title-line">
                 <h2 id="settingsHeading">设置</h2>
-                <span class="segment-tag glass-chip tabular" id="settingsVersionChip">v0.1.0</span>
+                <span class="segment-tag tabular" id="settingsVersionChip">v0.2.0</span>
               </div>
               <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理数据源与系统偏好</p>
             </div>
@@ -773,7 +750,6 @@
 
           <div class="pane-scroll">
             <div class="settings-container">
-              <!-- Section 1: App Update -->
               <section class="settings-section" aria-labelledby="settingsUpdateHeading">
                 <div class="settings-sec-head">
                   <h3 id="settingsUpdateHeading">应用更新</h3>
@@ -800,7 +776,7 @@
                       <div class="settings-ver-grid glass-inset">
                         <div>
                           <span class="ver-k">当前版本</span>
-                          <strong class="ver-v tabular" id="updCurrentVer">v0.1.0</strong>
+                          <strong class="ver-v tabular" id="updCurrentVer">v0.2.0</strong>
                         </div>
                         <div>
                           <span class="ver-k">最新版本</span>
@@ -841,7 +817,6 @@
                 </div>
               </section>
 
-              <!-- Section 2: Appearance -->
               <section class="settings-section" aria-labelledby="settingsAppearanceHeading">
                 <div class="settings-sec-head">
                   <h3 id="settingsAppearanceHeading">外观与主题</h3>
@@ -889,7 +864,7 @@
                   </button>
                 </div>
 
-                <div class="settings-palette-bar glass-panel" id="settingsPaletteBar">
+                <div class="settings-palette-bar glass-panel">
                   <div class="settings-palette-head">
                     <span class="settings-palette-title">液态玻璃官方配色</span>
                     <span class="settings-palette-resolved" id="settingsResolvedThemeText">当前实际使用：浅色主题</span>
@@ -898,7 +873,6 @@
                 </div>
               </section>
 
-              <!-- Section 3: Data & Workbench Configuration Hub -->
               <section class="settings-section" aria-labelledby="settingsHubHeading">
                 <div class="settings-sec-head">
                   <h3 id="settingsHubHeading">采集引擎与工作台</h3>
@@ -923,14 +897,13 @@
                   <div class="settings-hub-row">
                     <div class="settings-row-copy">
                       <strong>桌面快捷方式与全局快捷键</strong>
-                      <small id="setDeskSummary">一键生成 Windows 开始菜单/桌面无黑框快捷入口</small>
+                      <small>一键生成 Windows 开始菜单/桌面无黑框快捷入口</small>
                     </div>
                     <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenDesktop">快捷方式与快捷键</button>
                   </div>
                 </div>
               </section>
 
-              <!-- Section 4: About & Local Environment -->
               <section class="settings-section" aria-labelledby="settingsAboutHeading">
                 <div class="settings-sec-head">
                   <h3 id="settingsAboutHeading">本机环境与关于</h3>
@@ -938,7 +911,7 @@
                 </div>
 
                 <div class="settings-card glass-panel">
-                  <div class="settings-about-grid" id="settingsAboutGrid">
+                  <div class="settings-about-grid">
                     <div><span class="ver-k">开源仓库</span><strong class="ver-v"><button type="button" class="text-link" id="btnOpenRepoLink">github.com/yzbf-lin/home-yield-monitor ↗</button></strong></div>
                     <div><span class="ver-k">运行架构</span><strong class="ver-v" id="aboutRuntime">Tauri v2 · Rust + 原生 WebView</strong></div>
                     <div class="about-full"><span class="ver-k">本地数据库</span><code class="about-path" id="aboutDbPath">—</code></div>
@@ -953,25 +926,23 @@
     </main>
   </div>
 
-  <!-- Modal: Add / Search Community -->
   <div class="modal-backdrop hidden" id="addModal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
     <div class="modal modal-lg glass-modal">
       <div class="modal-head">
         <div class="modal-head-left">
           <h2 id="addModalTitle">添加 / 扩容监控小区</h2>
-          <div class="segmented glass-segmented" id="addModeTabs" role="tablist" aria-label="添加方式">
+          <div class="segmented" id="addModeTabs" role="tablist" aria-label="添加方式">
             <span class="seg-glider" aria-hidden="true"></span>
-            <button type="button" class="seg-btn active" data-addtab="single">单个检索</button>
-            <button type="button" class="seg-btn" data-addtab="expand">区域热门扩容</button>
-            <button type="button" class="seg-btn" data-addtab="paste">批量粘贴导入</button>
+            <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-addtab="single">单个检索</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-addtab="expand">区域热门扩容</button>
+            <button type="button" class="seg-btn" role="tab" aria-selected="false" data-addtab="paste">批量粘贴导入</button>
           </div>
         </div>
         <button type="button" class="icon-close" data-close-modal="addModal" aria-label="关闭">×</button>
       </div>
       <div class="modal-body">
-        <!-- Tab 1: Single Community Search & Precision Config -->
         <div id="addTabSingle">
-        <div class="search-step">
+        <div>
           <div class="form-row-4-search">
             <label class="field">
               <span>所在城市</span>
@@ -992,11 +963,11 @@
                 <option value="wuba">58同城移动 (辅助)</option>
               </select>
             </label>
-            <label class="field field-grow">
+            <label class="field">
               <span>搜索小区关键词</span>
               <input type="text" id="addSearchInput" placeholder="如：中海寰宇、融侨外滩、望京西园" />
             </label>
-            <div class="field field-btn">
+            <div class="field">
               <button type="button" class="btn btn-glass" id="btnSearchLive">在线检索小区</button>
             </div>
           </div>
@@ -1098,9 +1069,8 @@
         </form>
         </div>
 
-        <!-- Tab 2: District Top-N Hot Community Expansion -->
         <div id="addTabExpand" class="hidden">
-          <div class="expand-controls">
+          <div>
             <div class="form-row-4">
               <label class="field">
                 <span>所在城市</span>
@@ -1150,7 +1120,7 @@
             </div>
           </div>
 
-          <div class="table-scroll glass-table-wrap expand-table-wrap" id="expResultsBox">
+          <div class="glass-table-wrap expand-table-wrap" id="expResultsBox">
             <div class="empty-hint">选择区域与目标数量（如 Top 20），点击「拉取该区热门楼盘」即可自动发现未监控的新楼盘。</div>
           </div>
 
@@ -1167,7 +1137,6 @@
           </div>
         </div>
 
-        <!-- Tab 3: Batch Paste Community Names -->
         <div id="addTabPaste" class="hidden">
           <div class="form-row-3">
             <label class="field">
@@ -1208,7 +1177,6 @@
     </div>
   </div>
 
-  <!-- Modal: Edit Community -->
   <div class="modal-backdrop hidden" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
     <div class="modal modal-lg glass-modal">
       <div class="modal-head">
@@ -1316,7 +1284,6 @@
     </div>
   </div>
 
-  <!-- Modal: Silent Schedule & Logs -->
   <div class="modal-backdrop hidden" id="scheduleModal" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle">
     <div class="modal modal-lg glass-modal">
       <div class="modal-head">
@@ -1331,7 +1298,7 @@
             <span>每日自动采集时间</span>
             <input type="time" id="schTime" value="09:30" required />
           </label>
-          <label class="checkbox-inline sch-check">
+          <label class="checkbox-inline">
             <input type="checkbox" id="schLogon" checked />
             <span>开机登录自动补采（若当日已完成则毫秒级跳过，全程无黑框弹窗）</span>
           </label>
@@ -1343,7 +1310,7 @@
         </form>
 
         <h3 class="subhead">最近采集运行记录</h3>
-        <div class="table-scroll glass-table-wrap runs-scroll">
+        <div class="glass-table-wrap runs-scroll">
           <table class="data-table">
             <thead>
               <tr>
@@ -1365,7 +1332,6 @@
     </div>
   </div>
 
-  <!-- Modal: Desktop Mode & Keyboard Shortcuts -->
   <div class="modal-backdrop hidden" id="desktopModal" role="dialog" aria-modal="true" aria-labelledby="desktopModalTitle">
     <div class="modal modal-lg glass-modal">
       <div class="modal-head">
@@ -1400,7 +1366,6 @@
     </div>
   </div>
 
-  <!-- Modal: Multi-Source Switcher, Priority & Live Probe -->
   <div class="modal-backdrop hidden" id="sourceModal" role="dialog" aria-modal="true" aria-labelledby="sourceModalTitle">
     <div class="modal modal-lg glass-modal">
       <div class="modal-head">
@@ -1416,70 +1381,70 @@
             <span class="panel-note">也可在单个小区「编辑参数」中指定专属源覆盖全局</span>
           </div>
           <div class="source-strategy-grid" id="sourceStrategyGrid" role="radiogroup" aria-label="全局数据源策略">
-            <button type="button" class="strategy-card is-featured" data-strategy="core_first">
+            <button type="button" class="strategy-card is-featured" role="radio" aria-checked="false" data-strategy="core_first">
               <div class="strategy-head">
                 <span class="strategy-title">核心双源优先</span>
                 <span class="tag-pill tag-ok">默认推荐</span>
               </div>
               <p class="strategy-desc">优先合并贝壳找房与幸福里的挂牌数据，样本不足时由其余数据源补充。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="auto_fallback">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="auto_fallback">
               <div class="strategy-head">
                 <span class="strategy-title">顺位主备补缺</span>
                 <span class="tag-pill tag-muted">单主源</span>
               </div>
               <p class="strategy-desc">严格按下方优先级先采第 1 就绪源；若售/租样本不足阈值或熔断，再依次切备源补全。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="multi_merge">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="multi_merge">
               <div class="strategy-head">
                 <span class="strategy-title">全源融合校核</span>
                 <span class="tag-pill tag-muted">跨源交叉</span>
               </div>
               <p class="strategy-desc">合并全部就绪平台房源并跨源去重，单盘基准页提供分源均价对照（7 源独立泳道串行）。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="beike">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="beike">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 贝壳找房</span>
                 <span class="source-badge src-beike">核心源</span>
               </div>
               <p class="strategy-desc">查询支持城市的二手房和整租挂牌。遇到登录提示时可配置本人的贝壳 Cookie。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="xingfuli">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="xingfuli">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 幸福里</span>
                 <span class="source-badge src-xingfuli">核心·零验证码</span>
               </div>
               <p class="strategy-desc">字节旗下房产平台（m.xflapp.com），纯 JSON 接口全国直连，精准拉取售/租/基准均价。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="fang">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="fang">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 房天下</span>
                 <span class="source-badge src-fang">辅助·623城</span>
               </div>
               <p class="strategy-desc">全国覆盖最广辅助补充源，支持二手房、整租、小区基准价及区域热门榜单发现。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="917fc">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="917fc">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 917房产网</span>
                 <span class="source-badge src-917fc">辅助·252城</span>
               </div>
               <p class="strategy-desc">零验证码直连，海西/福州/厦门/泉州等极强（含麦田与个人房东挂牌），售租基准全支持。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="5i5j">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="5i5j">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 我爱我家</span>
                 <span class="source-badge src-5i5j">辅助·10城</span>
               </div>
               <p class="strategy-desc">直营经纪+相寓高真房源，覆盖京沪杭宁苏津太锡昌常 10 城，零验证码高速直连。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="anjuke">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="anjuke">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 安居客移动</span>
                 <span class="source-badge src-anjuke">辅助·售/租</span>
               </div>
               <p class="strategy-desc">全国 623 城移动端二手房/整租/基准辅助源，与 58 共享 3.8s+ 礼貌间隔与批量限额。</p>
             </button>
-            <button type="button" class="strategy-card" data-strategy="wuba">
+            <button type="button" class="strategy-card" role="radio" aria-checked="false" data-strategy="wuba">
               <div class="strategy-head">
                 <span class="strategy-title">单源 · 58同城移动</span>
                 <span class="source-badge src-wuba">辅助·替补</span>
@@ -1521,7 +1486,7 @@
             <h3 class="subhead" style="margin: 0;">3. 平台登录 Cookie 配置（可选）</h3>
             <span class="panel-note">手动配置的 Cookie 保存在本机数据库</span>
           </div>
-          <div class="cookie-panel glass-inset" id="cookieConfigPanel">
+          <div class="cookie-panel glass-inset">
             <div class="cookie-bar">
               <label class="field" style="min-width: 210px;">
                 <span>目标平台</span>
@@ -1539,12 +1504,21 @@
                 <button type="button" class="btn btn-ghost btn-xs" id="btnOpenCookieLogin">打开官网登录页 ↗</button>
               </div>
             </div>
+            <section class="cookie-guide" id="beikeCookieGuide" aria-labelledby="beikeCookieGuideTitle">
+              <h4 id="beikeCookieGuideTitle">贝壳找房 · 首次使用与 Cookie 更新</h4>
+              <ol>
+                <li><strong>先测试房源访问。</strong>在下方「多源实时探活对比」填写「实测城市」。将「实测小区关键词」留空可查全市二手房首页，填入小区名可查指定小区。回到这里点击「测试房源访问」。能读到结果即可开始采集。</li>
+                <li><strong>提示需要登录或 Cookie 过期时，登录贝壳。</strong>点击「打开官网登录页」，在浏览器登录本人账号，打开目标城市的房源页面，确认能看到要查询的房源。</li>
+                <li><strong>复制当前会话的 Cookie。</strong>在刚才的房源页按 F12，打开「网络（Network）」并刷新页面。选中地址与该房源页一致的文档请求，在「请求标头（Request Headers）」中复制 <code>Cookie</code> 的值。</li>
+                <li><strong>保存并复测。</strong>将复制的值粘贴到下方输入框，点击「保存 Cookie」即可替换旧值，无需重启。保持刚才的城市和小区关键词，再点「测试房源访问」确认。</li>
+              </ol>
+            </section>
             <label class="field">
               <span>粘贴本机浏览器请求头中的 Cookie 字符串（可含或不含 Cookie: 前缀）</span>
-              <textarea id="cookieInput" class="cookie-textarea" rows="2" placeholder="在浏览器登录官网后按 F12 → Network → 任选该站点请求 → 复制 Request Headers 中的 Cookie 值粘贴至此…"></textarea>
+              <textarea id="cookieInput" class="cookie-textarea" rows="2" placeholder="例如 name=value; another=value"></textarea>
             </label>
             <div class="cookie-actions">
-              <span class="cookie-help" id="cookieHelpText">测试使用下方的城市和小区关键词。小区留空时查询全市二手房首页。</span>
+              <span class="cookie-help" id="cookieHelpText">遇到验证码或限流时，按面板显示的冷却时间等待后再测试。</span>
               <div class="source-save-btns">
                 <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearCookie">清除 Cookie</button>
                 <button type="button" class="btn btn-glass btn-sm" id="btnTestCookie">测试房源访问</button>
@@ -1567,11 +1541,11 @@
               <span>实测城市</span>
               <input type="text" id="probeCity" list="cityDatalist" value="福州" placeholder="如：福州、北京、杭州" autocomplete="off" />
             </label>
-            <label class="field field-grow">
+            <label class="field">
               <span>实测小区关键词</span>
               <input type="text" id="probeKeyword" value="中海寰宇" placeholder="如：中海寰宇、旗山大院、望京西园" />
             </label>
-            <div class="field field-btn">
+            <div class="field">
               <button type="button" class="btn btn-glass" id="btnRunSourceProbe">立即全源实测</button>
             </div>
           </div>
@@ -1583,7 +1557,7 @@
             <button type="button" class="dist-chip" data-probe-city="杭州" data-probe-kw="万科良渚">杭州 · 万科良渚 (5i5j/幸福里)</button>
             <button type="button" class="dist-chip" data-probe-city="厦门" data-probe-kw="莲花新城">厦门 · 莲花新城 (917fc/幸福里)</button>
           </div>
-          <div class="table-scroll glass-table-wrap probe-table-wrap" id="sourceProbeResults">
+          <div class="glass-table-wrap probe-table-wrap" id="sourceProbeResults">
             <div class="empty-hint">选择城市与小区名后点击「立即全源实测」，即可对比房天下、幸福里、917房产网、我爱我家、贝壳找房、安居客移动、58同城及链家公开体量的真实可用性与报价偏差。</div>
           </div>
           <p class="source-compliance-note">
@@ -1594,7 +1568,6 @@
     </div>
   </div>
 
-  <!-- Modal: Confirm Install Update & Restart -->
   <div class="modal-backdrop hidden" id="installUpdateModal" role="dialog" aria-modal="true" aria-labelledby="installUpdateTitle">
     <div class="modal glass-modal">
       <div class="modal-head">
@@ -1602,11 +1575,10 @@
         <button type="button" class="icon-close" data-close-modal="installUpdateModal" aria-label="关闭">×</button>
       </div>
       <div class="modal-body">
-        <p class="confirm-desc" id="installUpdateDesc">
+        <p class="confirm-desc">
           安装会短暂关闭当前窗口，使用已校验通过的新版程序替换当前可执行文件并自动重新打开。您的本地 SQLite 数据库、Cookie 配置与监控清单将完整保留。
         </p>
         <div class="modal-foot" style="margin-top: 16px;">
-          <span></span>
           <div class="modal-foot-btns">
             <button type="button" class="btn btn-ghost" data-close-modal="installUpdateModal">暂不安装</button>
             <button type="button" class="btn btn-liquid-primary" id="btnConfirmInstallUpdate">确认安装并重启</button>
@@ -1616,7 +1588,7 @@
     </div>
   </div>
 
-  <div class="toast glass-toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <div class="glass-toast hidden" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/app.js"></script>
 </body>

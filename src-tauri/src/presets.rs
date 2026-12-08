@@ -1,30 +1,30 @@
 use crate::service::{AddCommunityInput, HomeViewerService};
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
 const FUZHOU_CORE_50_JSON: &str = include_str!("../data/fuzhou_core_50.json");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PresetItem {
-    pub district: String,
-    pub display_name: String,
-    pub search_keyword: String,
-    pub fang_newcode: String,
+#[derive(Debug, Clone, Deserialize)]
+struct PresetItem {
+    district: String,
+    display_name: String,
+    search_keyword: String,
+    fang_newcode: String,
     #[serde(default)]
-    pub match_keywords: Vec<String>,
+    match_keywords: Vec<String>,
     #[serde(default = "default_res")]
-    pub property_segment: String,
+    property_segment: String,
     #[serde(default)]
-    pub notes: String,
+    notes: String,
 }
 
 fn default_res() -> String {
     "residential".to_string()
 }
 
-pub fn load_fuzhou_core_50() -> Vec<PresetItem> {
+fn load_fuzhou_core_50() -> Vec<PresetItem> {
     serde_json::from_str(FUZHOU_CORE_50_JSON).expect("embedded fuzhou_core_50.json must be valid")
 }
 
@@ -69,7 +69,6 @@ pub fn install_fuzhou_core_preset(service: &HomeViewerService) -> Result<Value> 
             tx_cost_pct: None,
             notes: spec.notes,
             auto_discover: false,
-            sync_now: false,
         })?;
         added.push(spec.display_name);
     }

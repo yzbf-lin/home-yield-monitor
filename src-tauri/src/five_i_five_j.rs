@@ -1,46 +1,26 @@
 use crate::analytics::round_digits;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::fang::percent_encode_utf8;
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::parse_util::{
+    abs_url, clean_text, elem_text, parse_float, percent_encode_utf8, pick_best_candidate, sel,
+    RE_AREA, RE_YEAR,
+};
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_TOTAL_FOUND: Lazy<Regex> = Lazy::new(|| Regex::new(r"共找到\s*(\d+)\s*套").unwrap());
-static RE_5I5J_ID: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"/(?:ershoufang|zufang|xiaoqu)/(\d+)\.html").unwrap());
-static RE_ROOMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\s*\d*厅?\s*\d*卫?)").unwrap());
-static RE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|m²|平方米|平米|平)").unwrap());
-static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北]{1,4}$").unwrap());
-static RE_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})年").unwrap());
-static RE_SALE_CNT: Lazy<Regex> = Lazy::new(|| Regex::new(r"在售\s*(\d+)\s*套").unwrap());
-
-fn clean_text(text: &str) -> String {
-    RE_WS.replace_all(text, " ").trim().to_string()
-}
-
-fn elem_text(el: ElementRef<'_>, sep: &str) -> String {
-    let joined: String = el.text().collect::<Vec<_>>().join(sep);
-    clean_text(&joined)
-}
-
-fn parse_float(text: &str) -> Option<f64> {
-    RE_FLOAT
-        .captures(text)
-        .and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn sel(s: &str) -> Selector {
-    Selector::parse(s).unwrap()
-}
+static RE_TOTAL_FOUND: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"共找到\s*(\d+)\s*套").unwrap());
+static RE_5I5J_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(?:ershoufang|zufang|xiaoqu)/(\d+)\.html").unwrap());
+static RE_ROOMS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+室\s*\d*厅?\s*\d*卫?)").unwrap());
+static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北]{1,4}$").unwrap());
+static RE_SALE_CNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"在售\s*(\d+)\s*套").unwrap());
 
 fn slice_main_results(html: &str) -> Option<&str> {
     if html.contains("没有找到符合条件") || html.contains("共找到0套房源") {
@@ -93,22 +73,14 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
     };
 
     let doc = Html::parse_document(main_html);
-    let Some(ul) = doc.select(&sel("ul.er_list")).next() else {
+    let Some(ul) = doc.select(sel!("ul.er_list")).next() else {
         return (Vec::new(), reported_total);
     };
 
-    let li_sel = sel("li");
-    let a_sel = sel("a[data-href], a[href]");
-    let h3_sel = sel("h3");
-    let huxing_sel = sel("p.huxing");
-    let price_big_sel = sel("div.price span.price_zong i.i_big");
-    let price_zong_sel = sel("div.price span.price_zong");
-    let danjia_sel = sel("div.price span.dan_jia");
-
     let now = now_iso();
     let mut records = Vec::new();
-    for li in ul.select(&li_sel) {
-        let Some(a) = li.select(&a_sel).next() else {
+    for li in ul.select(sel!("li")) {
+        let Some(a) = li.select(sel!("a[data-href], a[href]")).next() else {
             continue;
         };
         let href = a
@@ -119,20 +91,14 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
         if !href.contains("/ershoufang/") || !href.contains(".html") {
             continue;
         }
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with('/') {
-            format!("https://m.5i5j.com{href}")
-        } else {
-            format!("https://m.5i5j.com/{href}")
-        };
+        let url = abs_url(href, "https://m.5i5j.com");
         let lid = RE_5I5J_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| format!("5i5j_{}", &c[1]))
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
 
         let title = li
-            .select(&h3_sel)
+            .select(sel!("h3"))
             .next()
             .map(|h| elem_text(h, ""))
             .unwrap_or_default();
@@ -149,7 +115,7 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
         };
 
         let (rooms, mut area_sqm, orientation, community_label) = li
-            .select(&huxing_sel)
+            .select(sel!("p.huxing"))
             .next()
             .map(parse_huxing_tokens)
             .unwrap_or_default();
@@ -161,12 +127,12 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         let mut total_price_wan = li
-            .select(&price_big_sel)
+            .select(sel!("div.price span.price_zong i.i_big"))
             .next()
-            .or_else(|| li.select(&price_zong_sel).next())
+            .or_else(|| li.select(sel!("div.price span.price_zong")).next())
             .and_then(|el| parse_float(&elem_text(el, "")));
         let mut unit_price_sqm = li
-            .select(&danjia_sel)
+            .select(sel!("div.price span.dan_jia"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
 
@@ -185,10 +151,6 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: "5i5j_esf".to_string(),
             source_listing_id: lid,
@@ -197,15 +159,12 @@ pub fn parse_5i5j_esf_page(html: &str) -> (Vec<ListingRecord>, usize) {
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -224,23 +183,17 @@ pub fn parse_5i5j_zu_page(html: &str) -> (Vec<ListingRecord>, usize) {
 
     let doc = Html::parse_document(main_html);
     let ul = doc
-        .select(&sel("ul.er_list.zuf_list"))
+        .select(sel!("ul.er_list.zuf_list"))
         .next()
-        .or_else(|| doc.select(&sel("ul.er_list")).next());
+        .or_else(|| doc.select(sel!("ul.er_list")).next());
     let Some(ul) = ul else {
         return (Vec::new(), reported_total);
     };
 
-    let li_sel = sel("li");
-    let a_sel = sel("a[data-href], a[href]");
-    let h2_sel = sel("h2");
-    let huxing_sel = sel("p.huxing");
-    let price_sel = sel("div.zuf-jia p i, div.zuf-jia p");
-
     let now = now_iso();
     let mut records = Vec::new();
-    for li in ul.select(&li_sel) {
-        let Some(a) = li.select(&a_sel).next() else {
+    for li in ul.select(sel!("li")) {
+        let Some(a) = li.select(sel!("a[data-href], a[href]")).next() else {
             continue;
         };
         let href = a
@@ -251,26 +204,20 @@ pub fn parse_5i5j_zu_page(html: &str) -> (Vec<ListingRecord>, usize) {
         if !href.contains("/zufang/") || !href.contains(".html") {
             continue;
         }
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with('/') {
-            format!("https://m.5i5j.com{href}")
-        } else {
-            format!("https://m.5i5j.com/{href}")
-        };
+        let url = abs_url(href, "https://m.5i5j.com");
         let lid = RE_5I5J_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| format!("5i5j_{}", &c[1]))
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
 
         let title = li
-            .select(&h2_sel)
+            .select(sel!("h2"))
             .next()
             .map(|h| elem_text(h, ""))
             .unwrap_or_default();
 
         let (rooms, mut area_sqm, orientation, community_label) = li
-            .select(&huxing_sel)
+            .select(sel!("p.huxing"))
             .next()
             .map(parse_huxing_tokens)
             .unwrap_or_default();
@@ -281,7 +228,7 @@ pub fn parse_5i5j_zu_page(html: &str) -> (Vec<ListingRecord>, usize) {
         }
 
         let monthly_rent = li
-            .select(&price_sel)
+            .select(sel!("div.zuf-jia p i, div.zuf-jia p"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
         let rent_per_sqm_month = match (monthly_rent, area_sqm) {
@@ -302,27 +249,21 @@ pub fn parse_5i5j_zu_page(html: &str) -> (Vec<ListingRecord>, usize) {
         };
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "5i5j_zu".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
             orientation,
             rent_mode,
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -334,21 +275,16 @@ pub fn parse_5i5j_xiaoqu_page(html: &str, code: &str) -> Vec<Value> {
         return Vec::new();
     };
     let doc = Html::parse_document(main_html);
-    let con_sel = sel("div.xqimg_con");
-    let gz_sel = sel("div.xq_gz");
-    let h2_sel = sel("h2");
-    let ting_sel = sel("p.ting");
-    let sp_sel = sel("p.sp_hui");
 
     let mut out = Vec::new();
     let mut seen_ids = HashSet::new();
-    for con in doc.select(&con_sel) {
-        let gz = con.select(&gz_sel).next();
+    for con in doc.select(sel!("div.xqimg_con")) {
+        let gz = con.select(sel!("div.xq_gz")).next();
         let name = gz
             .and_then(|g| g.value().attr("data-name"))
             .map(clean_text)
             .filter(|s| !s.is_empty())
-            .or_else(|| con.select(&h2_sel).next().map(|h| elem_text(h, "")))
+            .or_else(|| con.select(sel!("h2")).next().map(|h| elem_text(h, "")))
             .unwrap_or_default();
         let xid = gz
             .and_then(|g| g.value().attr("data-id"))
@@ -365,7 +301,7 @@ pub fn parse_5i5j_xiaoqu_page(html: &str, code: &str) -> Vec<Value> {
             .map(|p| round_digits(p, 0));
 
         let ting_txt = con
-            .select(&ting_sel)
+            .select(sel!("p.ting"))
             .next()
             .map(|p| elem_text(p, " "))
             .unwrap_or_default();
@@ -380,7 +316,7 @@ pub fn parse_5i5j_xiaoqu_page(html: &str, code: &str) -> Vec<Value> {
             .unwrap_or_default();
 
         let sp_txt = con
-            .select(&sp_sel)
+            .select(sel!("p.sp_hui"))
             .next()
             .map(|p| elem_text(p, " "))
             .unwrap_or_default();
@@ -412,7 +348,7 @@ pub fn parse_5i5j_xiaoqu_page(html: &str, code: &str) -> Vec<Value> {
     out
 }
 
-pub struct FiveIFiveJCollector {
+pub(crate) struct FiveIFiveJCollector {
     http: Arc<PoliteHttpClient>,
     blocked: AtomicBool,
 }
@@ -507,12 +443,12 @@ impl FiveIFiveJCollector {
         let mut pages_fetched = 0usize;
         let mut reported_total = 0usize;
 
+        const WHOLE_UNIT_RENT_FILTER: &str = "u1";
         for page in 1..=3 {
-            // u1 = whole-unit rental (整租)
             let url = if page == 1 {
-                format!("https://m.5i5j.com/{code}/zufang/u1/_{kw_q}/")
+                format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}/_{kw_q}/")
             } else {
-                format!("https://m.5i5j.com/{code}/zufang/u1n{page}/_{kw_q}/")
+                format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}n{page}/_{kw_q}/")
             };
             match self.http.get(&url, true) {
                 Ok(resp) => {
@@ -578,41 +514,22 @@ impl FiveIFiveJCollector {
         keyword: &str,
     ) -> Result<Option<BenchmarkInfo>, HttpError> {
         let items = self.search_communities(code, keyword)?;
-        let kw_norm = keyword.trim().replace(['·', ' '], "").to_lowercase();
-        let best = items
-            .iter()
-            .find(|it| {
-                let n = it
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .replace(['·', ' '], "")
-                    .to_lowercase();
-                !n.is_empty() && (n == kw_norm || n.contains(&kw_norm))
-            })
-            .or_else(|| items.first());
-
-        let Some(top) = best else {
+        let Some(top) = pick_best_candidate(
+            &items,
+            |it| it.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            keyword,
+            false,
+        ) else {
             return Ok(None);
         };
         Ok(Some(BenchmarkInfo {
-            fang_newcode: String::new(),
             community_name: top.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             district: top.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            bizcircle: String::new(),
-            address: String::new(),
             build_year: top.get("build_year").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            property_type: String::new(),
-            total_households: String::new(),
-            property_fee: String::new(),
             benchmark_price_sqm: top.get("benchmark_price_sqm").and_then(|v| v.as_f64()),
-            benchmark_mom_pct: None,
-            weekly_price_sqm: None,
-            weekly_wow_pct: None,
-            bizcircle_price_sqm: None,
-            heat_level: String::new(),
             source_url: top.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             source: "5i5j".to_string(),
+            ..Default::default()
         }))
     }
 }

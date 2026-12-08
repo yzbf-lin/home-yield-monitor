@@ -93,7 +93,7 @@ fn default_tx() -> f64 {
     3.0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ListingRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,

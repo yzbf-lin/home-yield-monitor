@@ -1,4 +1,6 @@
-use crate::analytics::{filter_and_flag_listings, matches_community, median_of, round_digits};
+use crate::analytics::{
+    filter_and_flag_listings, matches_community, median_of, norm_name, round_digits,
+};
 use crate::anjuke::AnjukeCollector;
 use crate::beike::BeikeCollector;
 use crate::cities::{count_cities_for_source, resolve_city, CityInfo};
@@ -17,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-pub const KNOWN_SOURCES: &[&str] = &[
+const KNOWN_SOURCES: &[&str] = &[
     "beike",
     "xingfuli",
     "fang",
@@ -26,8 +28,8 @@ pub const KNOWN_SOURCES: &[&str] = &[
     "anjuke",
     "wuba",
 ];
-pub const CORE_SOURCES: &[&str] = &["beike", "xingfuli"];
-pub const ALL_TRACKED_SOURCES: &[&str] = &[
+const CORE_SOURCES: &[&str] = &["beike", "xingfuli"];
+const ALL_TRACKED_SOURCES: &[&str] = &[
     "beike",
     "xingfuli",
     "fang",
@@ -37,7 +39,7 @@ pub const ALL_TRACKED_SOURCES: &[&str] = &[
     "wuba",
     "lianjia_beike",
 ];
-pub const VALID_STRATEGIES: &[&str] = &[
+const VALID_STRATEGIES: &[&str] = &[
     "core_first",
     "auto_fallback",
     "multi_merge",
@@ -50,17 +52,16 @@ pub const VALID_STRATEGIES: &[&str] = &[
     "wuba",
 ];
 
-/// Cooldown after CAPTCHA / 429 / WAF anti-bot block (30 min, zero bypass).
-pub const BLOCKED_COOLDOWN_SECS: i64 = 1800;
-/// Cooldown after consecutive transient 5xx/timeout errors (15 min).
-pub const ERROR_COOLDOWN_SECS: i64 = 900;
-/// Number of consecutive network/5xx errors that trips a short-term breaker.
-pub const ERROR_BREAKER_THRESHOLD: u32 = 3;
-/// Polite per-batch HTTP fetch budget for 58/Anjuke group when anonymous (prevents IP flagging).
-pub const FIVE8_ANON_BATCH_BUDGET: usize = 6;
-/// Higher polite per-batch budget when user configured their own logged-in Cookie.
-pub const FIVE8_AUTH_BATCH_BUDGET: usize = 18;
+const BLOCKED_COOLDOWN_SECS: i64 = 1800;
+const ERROR_COOLDOWN_SECS: i64 = 900;
+const ERROR_BREAKER_THRESHOLD: u32 = 3;
+const FIVE8_ANON_BATCH_BUDGET: usize = 6;
+const FIVE8_AUTH_BATCH_BUDGET: usize = 18;
 const MAX_ALERTS: usize = 40;
+
+fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn now_epoch_secs() -> i64 {
     SystemTime::now()
@@ -140,12 +141,12 @@ impl SourceConfig {
         self
     }
 
-    pub fn is_enabled(&self, id: &str) -> bool {
+    fn is_enabled(&self, id: &str) -> bool {
         self.enabled_sources.iter().any(|s| s == id)
     }
 }
 
-pub fn source_display_name(id: &str) -> &'static str {
+fn source_display_name(id: &str) -> &'static str {
     match id {
         "fang" | "fang_esf" | "fang_zu" | "fang_zf" => "房天下",
         "xingfuli" | "xingfuli_esf" | "xingfuli_zu" => "幸福里",
@@ -160,7 +161,7 @@ pub fn source_display_name(id: &str) -> &'static str {
     }
 }
 
-pub fn canonical_source_id(raw_source: &str) -> &'static str {
+pub(crate) fn canonical_source_id(raw_source: &str) -> &'static str {
     if raw_source.starts_with("fang") {
         "fang"
     } else if raw_source.starts_with("xingfuli") {
@@ -182,41 +183,37 @@ pub fn canonical_source_id(raw_source: &str) -> &'static str {
     }
 }
 
-/* ============================================================================
-   Persistent Source Health Telemetry, Cooldown Half-Open Breakers & Alerts
-   ============================================================================ */
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SourceHealthEntry {
-    pub source_id: String,
+struct SourceHealthEntry {
+    source_id: String,
     #[serde(default = "default_health_state")]
-    pub state: String, // "healthy" | "degraded" | "half_open" | "circuit_open" | "needs_cookie"
+    state: String,
     #[serde(default)]
-    pub total_requests: u64,
+    total_requests: u64,
     #[serde(default)]
-    pub ok_count: u64,
+    ok_count: u64,
     #[serde(default)]
-    pub empty_count: u64,
+    empty_count: u64,
     #[serde(default)]
-    pub error_count: u64,
+    error_count: u64,
     #[serde(default)]
-    pub blocked_count: u64,
+    blocked_count: u64,
     #[serde(default)]
-    pub consecutive_errors: u32,
+    consecutive_errors: u32,
     #[serde(default)]
-    pub consecutive_empty: u32,
+    consecutive_empty: u32,
     #[serde(default)]
-    pub avg_latency_ms: u64,
+    avg_latency_ms: u64,
     #[serde(default)]
-    pub last_ok_at: String,
+    last_ok_at: String,
     #[serde(default)]
-    pub last_error_at: String,
+    last_error_at: String,
     #[serde(default)]
-    pub last_error: String,
+    last_error: String,
     #[serde(default)]
-    pub breaker_reason: String,
+    breaker_reason: String,
     #[serde(default)]
-    pub cooldown_until_epoch: Option<i64>,
+    cooldown_until_epoch: Option<i64>,
 }
 
 fn default_health_state() -> String {
@@ -224,7 +221,7 @@ fn default_health_state() -> String {
 }
 
 impl SourceHealthEntry {
-    pub fn new(source_id: &str) -> Self {
+    fn new(source_id: &str) -> Self {
         Self {
             source_id: source_id.to_string(),
             state: "healthy".to_string(),
@@ -244,7 +241,7 @@ impl SourceHealthEntry {
         }
     }
 
-    pub fn effective_state(&self, now_epoch: i64) -> String {
+    fn effective_state(&self, now_epoch: i64) -> String {
         if self.state == "circuit_open" {
             if let Some(until) = self.cooldown_until_epoch {
                 if now_epoch >= until {
@@ -255,7 +252,7 @@ impl SourceHealthEntry {
         self.state.clone()
     }
 
-    pub fn cooldown_remaining_secs(&self, now_epoch: i64) -> i64 {
+    fn cooldown_remaining_secs(&self, now_epoch: i64) -> i64 {
         if self.state != "circuit_open" {
             return 0;
         }
@@ -264,7 +261,7 @@ impl SourceHealthEntry {
             .unwrap_or(0)
     }
 
-    pub fn success_rate_pct(&self) -> Option<f64> {
+    fn success_rate_pct(&self) -> Option<f64> {
         if self.total_requests == 0 {
             return None;
         }
@@ -275,7 +272,7 @@ impl SourceHealthEntry {
         ))
     }
 
-    pub fn to_json(&self, now_epoch: i64) -> Value {
+    fn to_json(&self, now_epoch: i64) -> Value {
         let eff_state = self.effective_state(now_epoch);
         let rem = self.cooldown_remaining_secs(now_epoch);
         json!({
@@ -306,8 +303,8 @@ pub struct SourceAlert {
     pub timestamp: String,
     pub source_id: String,
     pub source_name: String,
-    pub level: String, // "info" | "warn" | "error"
-    pub kind: String,  // "blocked" | "error_breaker" | "degraded" | "needs_cookie" | "budget_capped" | "recovered"
+    pub level: String,
+    pub kind: String,
     pub message: String,
 }
 
@@ -329,7 +326,7 @@ impl Default for SourceHealthRegistry {
 }
 
 impl SourceHealthRegistry {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut entries = BTreeMap::new();
         for &id in ALL_TRACKED_SOURCES {
             entries.insert(id.to_string(), SourceHealthEntry::new(id));
@@ -341,6 +338,10 @@ impl SourceHealthRegistry {
                 updated_at: String::new(),
             }),
         }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, TelemetryState> {
+        lock_or_recover(&self.inner)
     }
 
     fn push_alert_locked(st: &mut TelemetryState, alert: SourceAlert) {
@@ -360,7 +361,7 @@ impl SourceHealthRegistry {
 
     pub fn can_attempt(&self, source_id: &str) -> Result<bool, String> {
         let now = now_epoch_secs();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -391,7 +392,7 @@ impl SourceHealthRegistry {
 
     pub fn record_success(&self, source_id: &str, matched_n: usize, elapsed_ms: u64) {
         let ts = now_iso();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -460,7 +461,7 @@ impl SourceHealthRegistry {
     ) -> SourceAlert {
         let ts = now_iso();
         let now_ep = now_epoch_secs();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -561,9 +562,9 @@ impl SourceHealthRegistry {
         alert
     }
 
-    pub fn record_degraded(&self, source_id: &str, kind: &str, reason: &str) -> SourceAlert {
+    fn record_degraded(&self, source_id: &str, kind: &str, reason: &str) -> SourceAlert {
         let ts = now_iso();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -585,9 +586,9 @@ impl SourceHealthRegistry {
         alert
     }
 
-    pub fn reset_source_state(&self, source_id: &str) {
+    pub(crate) fn reset_source_state(&self, source_id: &str) {
         let ts = now_iso();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         if let Some(entry) = st.entries.get_mut(source_id) {
             entry.state = "healthy".to_string();
             entry.consecutive_errors = 0;
@@ -598,9 +599,9 @@ impl SourceHealthRegistry {
         st.updated_at = ts;
     }
 
-    pub fn reset_all(&self, clear_stats: bool) {
+    fn reset_all(&self, clear_stats: bool) {
         let ts = now_iso();
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         if clear_stats {
             st.entries.clear();
             for &id in ALL_TRACKED_SOURCES {
@@ -620,7 +621,7 @@ impl SourceHealthRegistry {
     }
 
     pub fn set_cooldown_for_test(&self, source_id: &str, cooldown_until_epoch: i64, reason: &str) {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -632,16 +633,16 @@ impl SourceHealthRegistry {
 
     pub fn get_entry_json(&self, source_id: &str) -> Value {
         let now = now_epoch_secs();
-        let st = self.inner.lock().unwrap();
+        let st = self.lock_state();
         st.entries
             .get(source_id)
             .map(|e| e.to_json(now))
             .unwrap_or_else(|| SourceHealthEntry::new(source_id).to_json(now))
     }
 
-    pub fn snapshot_summary_json(&self) -> Value {
+    pub(crate) fn snapshot_summary_json(&self) -> Value {
         let now = now_epoch_secs();
-        let st = self.inner.lock().unwrap();
+        let st = self.lock_state();
         let mut by_source = Map::new();
         for &id in ALL_TRACKED_SOURCES {
             let e = st
@@ -660,16 +661,16 @@ impl SourceHealthRegistry {
     }
 
     pub fn recent_alerts(&self, limit: usize) -> Vec<SourceAlert> {
-        let st = self.inner.lock().unwrap();
+        let st = self.lock_state();
         st.alerts.iter().take(limit).cloned().collect()
     }
 
-    pub fn export_json(&self) -> Value {
-        let st = self.inner.lock().unwrap();
+    pub(crate) fn export_json(&self) -> Value {
+        let st = self.lock_state();
         serde_json::to_value(&*st).unwrap_or_else(|_| json!({}))
     }
 
-    pub fn load_json(&self, val: &Value) {
+    pub(crate) fn load_json(&self, val: &Value) {
         if let Ok(mut parsed) = serde_json::from_value::<TelemetryState>(val.clone()) {
             for &id in ALL_TRACKED_SOURCES {
                 parsed
@@ -677,7 +678,7 @@ impl SourceHealthRegistry {
                     .entry(id.to_string())
                     .or_insert_with(|| SourceHealthEntry::new(id));
             }
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.lock_state();
             *st = parsed;
         }
     }
@@ -691,20 +692,16 @@ fn truncate_err(s: &str, max_chars: usize) -> String {
     out
 }
 
-/* ============================================================================
-   Per-Platform Separated Sequential Execution Pool & Live Progress
-   ============================================================================ */
-
 #[derive(Debug, Clone, Serialize)]
-pub struct PlatformProgress {
-    pub source_id: String,
-    pub name: String,
-    pub state: String, // "queued" | "running" | "done" | "circuit_open" | "degraded" | "needs_cookie"
-    pub completed: usize,
-    pub total: usize,
-    pub ok: usize,
-    pub errors: usize,
-    pub current_item: String,
+pub(crate) struct PlatformProgress {
+    pub(crate) source_id: String,
+    pub(crate) name: String,
+    pub(crate) state: String,
+    pub(crate) completed: usize,
+    pub(crate) total: usize,
+    pub(crate) ok: usize,
+    pub(crate) errors: usize,
+    pub(crate) current_item: String,
 }
 
 #[derive(Debug, Clone)]
@@ -713,20 +710,20 @@ pub struct SingleFetchRecord {
     pub elapsed_ms: u64,
     pub raw_meta: Value,
     pub error: Option<String>,
-    pub error_kind: Option<String>, // "blocked" | "needs_cookie" | "error" | "cooldown" | "budget_capped"
+    pub error_kind: Option<String>,
 }
 
 pub type SaleTaskKey = (String, String, String, String);
 pub type RentTaskKey = (String, String, String);
-pub type BenchmarkTaskKey = (String, String, String, String);
-pub type LianjiaTaskKey = (String, String);
+type BenchmarkTaskKey = (String, String, String, String);
+type LianjiaTaskKey = (String, String);
 
 #[derive(Default)]
 pub struct RawSourcePool {
     pub sales: HashMap<SaleTaskKey, SingleFetchRecord>,
     pub rents: HashMap<RentTaskKey, SingleFetchRecord>,
-    pub benchmarks: HashMap<BenchmarkTaskKey, Option<BenchmarkInfo>>,
-    pub lianjia: HashMap<LianjiaTaskKey, Option<LianjiaSupplyInfo>>,
+    benchmarks: HashMap<BenchmarkTaskKey, Option<BenchmarkInfo>>,
+    lianjia: HashMap<LianjiaTaskKey, Option<LianjiaSupplyInfo>>,
 }
 
 #[derive(Clone)]
@@ -766,12 +763,26 @@ impl PlatformTask {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SourcePlan {
+    pub sources: Vec<String>,
+    pub initial_wave_len: usize,
+}
+
 pub struct ChannelFetchOutcome {
     pub listings: Vec<ListingRecord>,
     pub sources_used: Vec<String>,
-    pub attempts: Vec<Value>,
     pub errors: Vec<String>,
     pub meta: Value,
+}
+
+struct ChannelAssembleArgs<'a> {
+    plan: &'a [String],
+    initial_merge_n: usize,
+    strategy: &'a str,
+    target_min: usize,
+    comm: &'a Community,
+    listing_type: &'a str,
 }
 
 pub struct CommunityAssembledData {
@@ -795,21 +806,153 @@ fn count_matched_eligible(listings: &[ListingRecord], community: &Community, lis
     clean.len()
 }
 
+enum SkipKind {
+    BudgetCapped,
+    Cooldown,
+}
+
+fn record_skipped_task(
+    local_pool: &mut RawSourcePool,
+    pm: &Mutex<BTreeMap<String, PlatformProgress>>,
+    src_id: &str,
+    task: PlatformTask,
+    kind: SkipKind,
+    msg: String,
+) {
+    let (skip_kind, progress_state, count_error) = match kind {
+        SkipKind::BudgetCapped => ("budget_capped", "degraded", false),
+        SkipKind::Cooldown => ("cooldown", "circuit_open", true),
+    };
+    let make_rec = || SingleFetchRecord {
+        listings: Vec::new(),
+        elapsed_ms: 0,
+        raw_meta: json!({"skipped": skip_kind}),
+        error: Some(msg.clone()),
+        error_kind: Some(skip_kind.to_string()),
+    };
+    match task {
+        PlatformTask::Sale { key, .. } => {
+            local_pool.sales.insert(key, make_rec());
+        }
+        PlatformTask::Rent { key, .. } => {
+            local_pool.rents.insert(key, make_rec());
+        }
+        PlatformTask::Benchmark { key, .. } => {
+            local_pool.benchmarks.insert(key, None);
+        }
+        PlatformTask::Lianjia { .. } => {}
+    }
+    let mut g = lock_or_recover(pm);
+    if let Some(p) = g.get_mut(src_id) {
+        p.completed += 1;
+        if count_error {
+            p.errors += 1;
+        }
+        p.state = progress_state.to_string();
+    }
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+#[derive(Default)]
+struct ChannelProbeStats {
+    raw: usize,
+    matched: usize,
+    median: Option<f64>,
+    error: String,
+}
+
+fn eval_probe_channel(
+    res: &Result<(Vec<ListingRecord>, Value), HttpError>,
+    probe_comm: &Community,
+    is_sale: bool,
+) -> ChannelProbeStats {
+    match res {
+        Ok((recs, _)) => {
+            let vals: Vec<f64> = recs
+                .iter()
+                .filter(|x| matches_community(x, probe_comm))
+                .filter_map(|x| if is_sale { x.unit_price_sqm } else { x.rent_per_sqm_month })
+                .collect();
+            ChannelProbeStats {
+                raw: recs.len(),
+                matched: vals.len(),
+                median: median_of(&vals).map(|v| round_digits(v, if is_sale { 0 } else { 2 })),
+                error: String::new(),
+            }
+        }
+        Err(e) => ChannelProbeStats { error: e.to_string(), ..Default::default() },
+    }
+}
+
+fn classify_probe_status(sale_m: usize, rent_m: usize, bm: Option<f64>, note: &str) -> &'static str {
+    if note.contains("AuthRequired") {
+        "needs_cookie"
+    } else if sale_m > 0 || rent_m > 0 || bm.is_some() {
+        "ok"
+    } else if note.contains("SourceBlocked") {
+        "blocked"
+    } else if !note.is_empty() {
+        "error"
+    } else {
+        "empty"
+    }
+}
+
+fn build_probe_row(
+    id: &str,
+    name: &str,
+    status: &str,
+    latency_ms: u64,
+    (sale, rent): (ChannelProbeStats, ChannelProbeStats),
+    bm: Option<f64>,
+    note: String,
+) -> Value {
+    json!({
+        "id": id, "name": name, "supported_city": true, "status": status, "latency_ms": latency_ms,
+        "sale_raw": sale.raw, "sale_matched": sale.matched, "sale_unit_median": sale.median,
+        "rent_raw": rent.raw, "rent_matched": rent.matched, "rent_unit_median": rent.median,
+        "benchmark_price_sqm": bm, "note": note,
+    })
+}
+
+fn unsupported_probe_row(id: &str, name: &str, note: String) -> Value {
+    json!({
+        "id": id, "name": name, "supported_city": false,
+        "status": "unsupported_city", "latency_ms": 0, "note": note,
+    })
+}
+
+fn join_probe_row(id: &str, handle: std::thread::ScopedJoinHandle<'_, Value>) -> Value {
+    handle.join().unwrap_or_else(|payload| {
+        eprintln!("[sources] probe worker '{id}' panicked: {}", panic_payload_message(payload.as_ref()));
+        json!({"id": id, "status": "error"})
+    })
+}
+
 pub struct SourceManager {
     pub http: Arc<PoliteHttpClient>,
-    pub fang: FangCollector,
-    pub xingfuli: XingfuliCollector,
-    pub fc917: Fc917Collector,
-    pub wiwj: FiveIFiveJCollector,
-    pub beike: BeikeCollector,
-    pub anjuke: AnjukeCollector,
-    pub wuba: WubaCollector,
-    pub lianjia: LianjiaCollector,
+    pub(crate) fang: FangCollector,
+    xingfuli: XingfuliCollector,
+    fc917: Fc917Collector,
+    wiwj: FiveIFiveJCollector,
+    beike: BeikeCollector,
+    anjuke: AnjukeCollector,
+    wuba: WubaCollector,
+    pub(crate) lianjia: LianjiaCollector,
     pub telemetry: SourceHealthRegistry,
 }
 
 impl SourceManager {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             fang: FangCollector::new(Arc::clone(&http)),
             xingfuli: XingfuliCollector::new(Arc::clone(&http)),
@@ -824,7 +967,7 @@ impl SourceManager {
         }
     }
 
-    pub fn reset_collector_breaker(&self, src_id: &str) {
+    pub(crate) fn reset_collector_breaker(&self, src_id: &str) {
         match src_id {
             "fang" => self.fang.reset_breakers(),
             "xingfuli" => self.xingfuli.reset_breakers(),
@@ -837,7 +980,7 @@ impl SourceManager {
         }
     }
 
-    pub fn reset_all_breakers(&self, clear_stats: bool) {
+    pub(crate) fn reset_all_breakers(&self, clear_stats: bool) {
         self.fang.reset_breakers();
         self.xingfuli.reset_breakers();
         self.fc917.reset_breakers();
@@ -848,13 +991,12 @@ impl SourceManager {
         self.telemetry.reset_all(clear_stats);
     }
 
-    pub fn catalog(&self, cfg: &SourceConfig) -> Vec<Value> {
+    pub(crate) fn catalog(&self, cfg: &SourceConfig) -> Vec<Value> {
         let build_item = |id: &str,
                           name: &str,
                           short_name: &str,
                           channels: Vec<&str>,
                           cookie_supported: bool,
-                          cookie_required: bool,
                           login_url: &str,
                           default_note: &str,
                           description: &str|
@@ -873,9 +1015,7 @@ impl SourceManager {
                 "wuba" => self.wuba.is_blocked(),
                 _ => false,
             };
-            let health = if cookie_required && !cookie_configured {
-                "needs_cookie"
-            } else if t_state == "needs_cookie" {
+            let health = if t_state == "needs_cookie" {
                 "needs_cookie"
             } else if t_state == "circuit_open" || (collector_open && t_state != "half_open") {
                 "circuit_open"
@@ -942,7 +1082,7 @@ impl SourceManager {
                 "health_note": health_note,
                 "description": description,
                 "cookie_supported": cookie_supported,
-                "cookie_required": cookie_required,
+                "cookie_required": false,
                 "cookie_configured": cookie_configured,
                 "cookie_preview": cookie_preview,
                 "cookie_len": cookie_len,
@@ -958,7 +1098,6 @@ impl SourceManager {
                 "房天下",
                 vec!["sale", "rent", "benchmark", "search", "hot_districts"],
                 true,
-                false,
                 "https://m.fang.com/",
                 "移动/PC 双端正常 · 单线程抖动限速",
                 "全国 623 城二手房、整租及小区参考均价主力数据源，支持区域热门楼盘自动发现。",
@@ -969,7 +1108,6 @@ impl SourceManager {
                 "幸福里",
                 vec!["sale", "rent", "benchmark", "search"],
                 true,
-                false,
                 "https://m.xflapp.com/",
                 "零验证码纯 JSON 直连 · 1.0~1.3s 礼貌抖动",
                 "字节跳动旗下房产平台，全国公开 JSON 接口直连，支持按小区 ID 精准拉取二手房、整租与近 6 月综合参考均价。",
@@ -979,7 +1117,6 @@ impl SourceManager {
                 "917房产网 (917fc.com)",
                 "917房产网",
                 vec!["sale", "rent", "benchmark", "search"],
-                false,
                 false,
                 "https://fz.917fc.com/",
                 "零验证码直连 · 1.5~2.0s 礼貌抖动",
@@ -991,7 +1128,6 @@ impl SourceManager {
                 "我爱我家",
                 vec!["sale", "rent", "benchmark", "search"],
                 false,
-                false,
                 "https://m.5i5j.com/",
                 "零验证码直连 · 0.9~1.1s 礼貌抖动",
                 "覆盖北京、上海、杭州、南京、苏州、天津、太原、无锡、南昌、常州 10 座核心一二线城市，直营经纪+相寓高真房源。",
@@ -1002,7 +1138,6 @@ impl SourceManager {
                 "贝壳找房",
                 vec!["sale", "rent", "benchmark", "search"],
                 true,
-                false,
                 "https://fz.ke.com/",
                 "公开挂牌可直接查询，遇到登录要求时提示",
                 "支持二手房、整租和小区参考均价。应用在本次运行中接收贝壳下发的 Cookie 更新。",
@@ -1013,7 +1148,6 @@ impl SourceManager {
                 "安居客",
                 vec!["sale", "rent", "benchmark", "search"],
                 true,
-                false,
                 "https://m.anjuke.com/",
                 "替补补充源 · 售/租全支持 · 58系共享 4.4~5.5s 抖动",
                 "全国主流城市二手房、整租与小区均价替补补充源（支持粘贴本机登录 Cookie 提升稳定度，内置单批限额与遇风控即熔断）。",
@@ -1024,7 +1158,6 @@ impl SourceManager {
                 "58同城",
                 vec!["sale", "rent", "benchmark", "search"],
                 true,
-                false,
                 "https://m.58.com/",
                 "替补补充源 · 售/租全支持 · 58系共享 4.4~5.5s 抖动",
                 "全国主流城市二手房、整租与小区均价替补源（与安居客同属 58 系，共享礼貌限速防撞风控，跨源去重绝不重复计数）。",
@@ -1038,7 +1171,7 @@ impl SourceManager {
         items
     }
 
-    pub fn effective_strategy(&self, global: &SourceConfig, comm_pref: &str) -> String {
+    fn effective_strategy(&self, global: &SourceConfig, comm_pref: &str) -> String {
         let p = comm_pref.trim();
         if !p.is_empty() && VALID_STRATEGIES.contains(&p) {
             p.to_string()
@@ -1047,22 +1180,12 @@ impl SourceManager {
         }
     }
 
-    /// Plan ordered sources for one channel plus `wave0_merge_n` — the number of leading
-    /// sources fetched and merged together in Wave 0 before deficit-based fallback activates.
-    ///
-    /// - `core_first`: Beike + Xingfuli form the core tier (fetched & merged together in Wave 0);
-    ///   other enabled sources (`fang`, `917fc`, `5i5j`, `anjuke`, `wuba`) only act as supplemental
-    ///   fallback when core valid samples < `min_samples_before_fallback`.
-    /// - `auto_fallback`: top-1 enabled source in priority order, deficit fallback to subsequent ones.
-    /// - `multi_merge`: all ready enabled sources merged in Wave 0.
-    /// - explicit single source: only that source (falls back to ordered_enabled if city unsupported).
-    pub fn plan_sources_for_channel(
+    pub fn plan_sources(
         &self,
         cfg: &SourceConfig,
         strategy: &str,
         city_info: Option<&CityInfo>,
-        _channel: &str,
-    ) -> (Vec<String>, usize /* wave0_merge_n */) {
+    ) -> SourcePlan {
         let supports_city = |src: &str| -> bool {
             match city_info {
                 Some(ci) => ci.supports_source(src),
@@ -1090,28 +1213,97 @@ impl SourceManager {
                     .collect();
                 let core_n = core.len();
                 core.extend(supp);
-                let wave0_n = if core_n > 0 { core_n } else { core.len().min(1) };
-                (core, wave0_n)
-            }
-            "multi_merge" => {
-                let n = ordered_enabled.len();
-                (ordered_enabled, n)
-            }
-            "auto_fallback" => {
-                let n = ordered_enabled.len().min(1);
-                (ordered_enabled, n)
-            }
-            explicit if KNOWN_SOURCES.contains(&explicit) => {
-                if supports_city(explicit) {
-                    (vec![explicit.to_string()], 1)
-                } else {
-                    let n = ordered_enabled.len().min(1);
-                    (ordered_enabled, n)
+                let initial_wave_len = if core_n > 0 { core_n } else { core.len().min(1) };
+                SourcePlan {
+                    sources: core,
+                    initial_wave_len,
                 }
             }
+            "multi_merge" => {
+                let initial_wave_len = ordered_enabled.len();
+                SourcePlan {
+                    sources: ordered_enabled,
+                    initial_wave_len,
+                }
+            }
+            "auto_fallback" => {
+                let initial_wave_len = ordered_enabled.len().min(1);
+                SourcePlan {
+                    sources: ordered_enabled,
+                    initial_wave_len,
+                }
+            }
+            explicit if KNOWN_SOURCES.contains(&explicit) && supports_city(explicit) => SourcePlan {
+                sources: vec![explicit.to_string()],
+                initial_wave_len: 1,
+            },
             _ => {
-                let n = ordered_enabled.len().min(1);
-                (ordered_enabled, n)
+                let initial_wave_len = ordered_enabled.len().min(1);
+                SourcePlan {
+                    sources: ordered_enabled,
+                    initial_wave_len,
+                }
+            }
+        }
+    }
+
+    fn record_listing_fetch_outcome(
+        &self,
+        src_id: &str,
+        res: Result<(Vec<ListingRecord>, Value), HttpError>,
+        ms: u64,
+        partial_58_msg: &str,
+        pm: &Mutex<BTreeMap<String, PlatformProgress>>,
+    ) -> SingleFetchRecord {
+        match res {
+            Ok((recs, raw_meta)) => {
+                self.telemetry.record_success(src_id, recs.len(), ms);
+                let mut g = lock_or_recover(pm);
+                if let Some(p) = g.get_mut(src_id) {
+                    p.completed += 1;
+                    p.ok += 1;
+                }
+                SingleFetchRecord {
+                    listings: recs,
+                    elapsed_ms: ms,
+                    raw_meta,
+                    error: None,
+                    error_kind: None,
+                }
+            }
+            Err(e) => {
+                let kind = match &e {
+                    HttpError::Blocked(_) => "blocked",
+                    HttpError::AuthRequired(_) => "needs_cookie",
+                    HttpError::Other(_) => "error",
+                };
+                let partial_58_block = matches!(&e, HttpError::Blocked(_))
+                    && ((src_id == "anjuke" && !self.anjuke.is_blocked())
+                        || (src_id == "wuba" && !self.wuba.is_blocked()));
+                let alert = if partial_58_block {
+                    self.telemetry
+                        .record_degraded(src_id, "degraded", partial_58_msg)
+                } else {
+                    self.telemetry.record_error(src_id, &e, ms)
+                };
+                let mut g = lock_or_recover(pm);
+                if let Some(p) = g.get_mut(src_id) {
+                    p.completed += 1;
+                    p.errors += 1;
+                    p.state = match alert.kind.as_str() {
+                        "blocked" | "error_breaker" => "circuit_open",
+                        "needs_cookie" => "needs_cookie",
+                        _ => "degraded",
+                    }
+                    .to_string();
+                }
+                SingleFetchRecord {
+                    listings: Vec::new(),
+                    elapsed_ms: ms,
+                    raw_meta: json!({}),
+                    error: Some(e.to_string()),
+                    error_kind: Some(kind.to_string()),
+                }
             }
         }
     }
@@ -1151,7 +1343,7 @@ impl SourceManager {
 
         let progress_map = Arc::new(Mutex::new(initial_progress));
         let emit_progress = |pm: &Arc<Mutex<BTreeMap<String, PlatformProgress>>>| {
-            let snap: Vec<PlatformProgress> = pm.lock().unwrap().values().cloned().collect();
+            let snap: Vec<PlatformProgress> = lock_or_recover(pm).values().cloned().collect();
             on_progress(wave_label, snap, self.telemetry.recent_alerts(12));
         };
         emit_progress(&progress_map);
@@ -1170,6 +1362,7 @@ impl SourceManager {
             for (src_id, tasks) in queues {
                 let pm = Arc::clone(&progress_map);
                 let f8_cnt = Arc::clone(&five8_counter);
+                let src_for_join = src_id.clone();
                 let handle = scope.spawn(move || {
                     let mut local_pool = RawSourcePool::default();
                     let mut fang_zu_degraded_noted = false;
@@ -1177,7 +1370,7 @@ impl SourceManager {
                     for task in tasks {
                         let item_label = task.label().to_string();
                         {
-                            let mut g = pm.lock().unwrap();
+                            let mut g = lock_or_recover(&pm);
                             if let Some(p) = g.get_mut(&src_id) {
                                 p.state = "running".to_string();
                                 p.current_item = item_label.clone();
@@ -1196,7 +1389,7 @@ impl SourceManager {
                                     .record_success("lianjia_beike", usize::from(res.is_some()), ms);
                                 let ok_inc = usize::from(res.is_some());
                                 local_pool.lianjia.insert(key, res);
-                                let mut g = pm.lock().unwrap();
+                                let mut g = lock_or_recover(&pm);
                                 if let Some(p) = g.get_mut(&src_id) {
                                     p.completed += 1;
                                     p.ok += ok_inc;
@@ -1206,9 +1399,8 @@ impl SourceManager {
                             continue;
                         }
 
-                        // Shared polite batch budget for 58 & Anjuke group
                         if src_id == "anjuke" || src_id == "wuba" {
-                            let used_now = *f8_cnt.lock().unwrap();
+                            let used_now = *lock_or_recover(&f8_cnt);
                             if used_now >= five8_limit {
                                 let msg = format!(
                                     "58/安居客共享单批礼貌限额已满（{} 次），自动跳过防频控",
@@ -1216,42 +1408,14 @@ impl SourceManager {
                                 );
                                 self.telemetry
                                     .record_degraded(&src_id, "budget_capped", &msg);
-                                match task {
-                                    PlatformTask::Sale { key, .. } => {
-                                        local_pool.sales.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: 0,
-                                                raw_meta: json!({"skipped": "budget_capped"}),
-                                                error: Some(msg),
-                                                error_kind: Some("budget_capped".to_string()),
-                                            },
-                                        );
-                                    }
-                                    PlatformTask::Rent { key, .. } => {
-                                        local_pool.rents.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: 0,
-                                                raw_meta: json!({"skipped": "budget_capped"}),
-                                                error: Some(msg),
-                                                error_kind: Some("budget_capped".to_string()),
-                                            },
-                                        );
-                                    }
-                                    PlatformTask::Benchmark { key, .. } => {
-                                        local_pool.benchmarks.insert(key, None);
-                                    }
-                                    PlatformTask::Lianjia { .. } => {}
-                                }
-                                let mut g = pm.lock().unwrap();
-                                if let Some(p) = g.get_mut(&src_id) {
-                                    p.completed += 1;
-                                    p.state = "degraded".to_string();
-                                }
-                                drop(g);
+                                record_skipped_task(
+                                    &mut local_pool,
+                                    &pm,
+                                    &src_id,
+                                    task,
+                                    SkipKind::BudgetCapped,
+                                    msg,
+                                );
                                 emit_progress(&pm);
                                 continue;
                             }
@@ -1259,43 +1423,14 @@ impl SourceManager {
 
                         match self.telemetry.can_attempt(&src_id) {
                             Err(cd_msg) => {
-                                match task {
-                                    PlatformTask::Sale { key, .. } => {
-                                        local_pool.sales.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: 0,
-                                                raw_meta: json!({"skipped": "cooldown"}),
-                                                error: Some(cd_msg),
-                                                error_kind: Some("cooldown".to_string()),
-                                            },
-                                        );
-                                    }
-                                    PlatformTask::Rent { key, .. } => {
-                                        local_pool.rents.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: 0,
-                                                raw_meta: json!({"skipped": "cooldown"}),
-                                                error: Some(cd_msg),
-                                                error_kind: Some("cooldown".to_string()),
-                                            },
-                                        );
-                                    }
-                                    PlatformTask::Benchmark { key, .. } => {
-                                        local_pool.benchmarks.insert(key, None);
-                                    }
-                                    PlatformTask::Lianjia { .. } => {}
-                                }
-                                let mut g = pm.lock().unwrap();
-                                if let Some(p) = g.get_mut(&src_id) {
-                                    p.completed += 1;
-                                    p.errors += 1;
-                                    p.state = "circuit_open".to_string();
-                                }
-                                drop(g);
+                                record_skipped_task(
+                                    &mut local_pool,
+                                    &pm,
+                                    &src_id,
+                                    task,
+                                    SkipKind::Cooldown,
+                                    cd_msg,
+                                );
                                 emit_progress(&pm);
                                 continue;
                             }
@@ -1306,7 +1441,7 @@ impl SourceManager {
                         }
 
                         if src_id == "anjuke" || src_id == "wuba" {
-                            *f8_cnt.lock().unwrap() += 1;
+                            *lock_or_recover(&f8_cnt) += 1;
                         }
 
                         let t0 = Instant::now();
@@ -1346,66 +1481,14 @@ impl SourceManager {
                                     _ => Ok((Vec::new(), json!({}))),
                                 };
                                 let ms = t0.elapsed().as_millis() as u64;
-                                match res {
-                                    Ok((recs, raw_meta)) => {
-                                        self.telemetry.record_success(&src_id, recs.len(), ms);
-                                        local_pool.sales.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: recs,
-                                                elapsed_ms: ms,
-                                                raw_meta,
-                                                error: None,
-                                                error_kind: None,
-                                            },
-                                        );
-                                        let mut g = pm.lock().unwrap();
-                                        if let Some(p) = g.get_mut(&src_id) {
-                                            p.completed += 1;
-                                            p.ok += 1;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let kind = match &e {
-                                            HttpError::Blocked(_) => "blocked",
-                                            HttpError::AuthRequired(_) => "needs_cookie",
-                                            HttpError::Other(_) => "error",
-                                        };
-                                        let partial_58_block = matches!(&e, HttpError::Blocked(_))
-                                            && ((src_id == "anjuke" && !self.anjuke.is_blocked())
-                                                || (src_id == "wuba" && !self.wuba.is_blocked()));
-                                        let alert = if partial_58_block {
-                                            self.telemetry.record_degraded(
-                                                &src_id,
-                                                "degraded",
-                                                "售房端触发人机验证已自动隔离，租房端继续正常采集（配置本机 Cookie 可提升售房通过率）",
-                                            )
-                                        } else {
-                                            self.telemetry.record_error(&src_id, &e, ms)
-                                        };
-                                        local_pool.sales.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: ms,
-                                                raw_meta: json!({}),
-                                                error: Some(e.to_string()),
-                                                error_kind: Some(kind.to_string()),
-                                            },
-                                        );
-                                        let mut g = pm.lock().unwrap();
-                                        if let Some(p) = g.get_mut(&src_id) {
-                                            p.completed += 1;
-                                            p.errors += 1;
-                                            p.state = match alert.kind.as_str() {
-                                                "blocked" | "error_breaker" => "circuit_open",
-                                                "needs_cookie" => "needs_cookie",
-                                                _ => "degraded",
-                                            }
-                                            .to_string();
-                                        }
-                                    }
-                                }
+                                let rec = self.record_listing_fetch_outcome(
+                                    &src_id,
+                                    res,
+                                    ms,
+                                    "售房端触发人机验证已自动隔离，租房端继续正常采集（配置本机 Cookie 可提升售房通过率）",
+                                    &pm,
+                                );
+                                local_pool.sales.insert(key, rec);
                             }
                             PlatformTask::Rent { key, city_info, .. } => {
                                 let res = match src_id.as_str() {
@@ -1445,66 +1528,14 @@ impl SourceManager {
                                         "PC 租房端限流，已自动降级移动端 m.fang.com/zf 采集",
                                     );
                                 }
-                                match res {
-                                    Ok((recs, raw_meta)) => {
-                                        self.telemetry.record_success(&src_id, recs.len(), ms);
-                                        local_pool.rents.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: recs,
-                                                elapsed_ms: ms,
-                                                raw_meta,
-                                                error: None,
-                                                error_kind: None,
-                                            },
-                                        );
-                                        let mut g = pm.lock().unwrap();
-                                        if let Some(p) = g.get_mut(&src_id) {
-                                            p.completed += 1;
-                                            p.ok += 1;
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let kind = match &e {
-                                            HttpError::Blocked(_) => "blocked",
-                                            HttpError::AuthRequired(_) => "needs_cookie",
-                                            HttpError::Other(_) => "error",
-                                        };
-                                        let partial_58_block = matches!(&e, HttpError::Blocked(_))
-                                            && ((src_id == "anjuke" && !self.anjuke.is_blocked())
-                                                || (src_id == "wuba" && !self.wuba.is_blocked()));
-                                        let alert = if partial_58_block {
-                                            self.telemetry.record_degraded(
-                                                &src_id,
-                                                "degraded",
-                                                "租房端触发人机验证已自动隔离，二手房端继续正常采集（配置本机 Cookie 可提升通过率）",
-                                            )
-                                        } else {
-                                            self.telemetry.record_error(&src_id, &e, ms)
-                                        };
-                                        local_pool.rents.insert(
-                                            key,
-                                            SingleFetchRecord {
-                                                listings: Vec::new(),
-                                                elapsed_ms: ms,
-                                                raw_meta: json!({}),
-                                                error: Some(e.to_string()),
-                                                error_kind: Some(kind.to_string()),
-                                            },
-                                        );
-                                        let mut g = pm.lock().unwrap();
-                                        if let Some(p) = g.get_mut(&src_id) {
-                                            p.completed += 1;
-                                            p.errors += 1;
-                                            p.state = match alert.kind.as_str() {
-                                                "blocked" | "error_breaker" => "circuit_open",
-                                                "needs_cookie" => "needs_cookie",
-                                                _ => "degraded",
-                                            }
-                                            .to_string();
-                                        }
-                                    }
-                                }
+                                let rec = self.record_listing_fetch_outcome(
+                                    &src_id,
+                                    res,
+                                    ms,
+                                    "租房端触发人机验证已自动隔离，二手房端继续正常采集（配置本机 Cookie 可提升通过率）",
+                                    &pm,
+                                );
+                                local_pool.rents.insert(key, rec);
                             }
                             PlatformTask::Benchmark { key, city_info, .. } => {
                                 let res = match src_id.as_str() {
@@ -1548,7 +1579,7 @@ impl SourceManager {
                                             ms,
                                         );
                                         local_pool.benchmarks.insert(key, bm);
-                                        let mut g = pm.lock().unwrap();
+                                        let mut g = lock_or_recover(&pm);
                                         if let Some(p) = g.get_mut(&src_id) {
                                             p.completed += 1;
                                             p.ok += 1;
@@ -1557,7 +1588,7 @@ impl SourceManager {
                                     Err(e) => {
                                         let alert = self.telemetry.record_error(&src_id, &e, ms);
                                         local_pool.benchmarks.insert(key, None);
-                                        let mut g = pm.lock().unwrap();
+                                        let mut g = lock_or_recover(&pm);
                                         if let Some(p) = g.get_mut(&src_id) {
                                             p.completed += 1;
                                             p.errors += 1;
@@ -1578,7 +1609,7 @@ impl SourceManager {
                     }
 
                     {
-                        let mut g = pm.lock().unwrap();
+                        let mut g = lock_or_recover(&pm);
                         if let Some(p) = g.get_mut(&src_id) {
                             p.current_item.clear();
                             if p.state == "running" || p.state == "queued" {
@@ -1589,13 +1620,37 @@ impl SourceManager {
                     emit_progress(&pm);
                     local_pool
                 });
-                handles.push(handle);
+                handles.push((src_for_join, handle));
             }
 
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            handles
+                .into_iter()
+                .filter_map(|(src_id, h)| match h.join() {
+                    Ok(lp) => Some(lp),
+                    Err(payload) => {
+                        let detail = panic_payload_message(payload.as_ref());
+                        eprintln!("[sources] platform worker '{src_id}' panicked: {detail}");
+                        self.telemetry.record_degraded(
+                            &src_id,
+                            "worker_panic",
+                            &format!("平台采集线程异常中断：{detail}"),
+                        );
+                        {
+                            let mut g = lock_or_recover(&progress_map);
+                            if let Some(p) = g.get_mut(&src_id) {
+                                p.current_item.clear();
+                                p.errors += 1;
+                                p.state = "degraded".to_string();
+                            }
+                        }
+                        emit_progress(&progress_map);
+                        None
+                    }
+                })
+                .collect()
         });
 
-        *five8_budget_used = *five8_counter.lock().unwrap();
+        *five8_budget_used = *lock_or_recover(&five8_counter);
         for lp in lane_outputs {
             pool.sales.extend(lp.sales);
             pool.rents.extend(lp.rents);
@@ -1604,10 +1659,11 @@ impl SourceManager {
         }
     }
 
-    pub fn fetch_batch_separated<F>(
+    pub(crate) fn fetch_batch_separated_with_budget<F>(
         &self,
         communities: &[Community],
         global_cfg: &SourceConfig,
+        five8_budget_used: &mut usize,
         on_progress: F,
     ) -> RawSourcePool
     where
@@ -1618,16 +1674,11 @@ impl SourceManager {
             return pool;
         }
 
-        let mut five8_budget_used = 0usize;
-
         struct CommPlan {
             city_info: Option<CityInfo>,
             strategy: String,
-            sale_plan: Vec<String>,
-            sale_wave0_n: usize,
-            rent_plan: Vec<String>,
-            rent_wave0_n: usize,
-            bm_plan: Vec<String>,
+            plan: Vec<String>,
+            wave0_n: usize,
         }
 
         let plans: Vec<CommPlan> = communities
@@ -1635,25 +1686,16 @@ impl SourceManager {
             .map(|c| {
                 let ci = resolve_city(&c.city).or_else(|| resolve_city(&c.city_code));
                 let strategy = self.effective_strategy(global_cfg, &c.source_preference);
-                let (sale_plan, sale_wave0_n) =
-                    self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "sale");
-                let (rent_plan, rent_wave0_n) =
-                    self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "rent");
-                let (bm_plan, _) =
-                    self.plan_sources_for_channel(global_cfg, &strategy, ci.as_ref(), "benchmark");
+                let source_plan = self.plan_sources(global_cfg, &strategy, ci.as_ref());
                 CommPlan {
                     city_info: ci,
                     strategy,
-                    sale_plan,
-                    sale_wave0_n,
-                    rent_plan,
-                    rent_wave0_n,
-                    bm_plan,
+                    plan: source_plan.sources,
+                    wave0_n: source_plan.initial_wave_len,
                 }
             })
             .collect();
 
-        // Wave 0 (Core tier for `core_first`, primary for `auto_fallback`, or all for `multi_merge`)
         {
             let mut queues: BTreeMap<String, Vec<PlatformTask>> = BTreeMap::new();
             let mut seen_sale: HashSet<SaleTaskKey> = HashSet::new();
@@ -1662,9 +1704,8 @@ impl SourceManager {
             let mut seen_lj: HashSet<LianjiaTaskKey> = HashSet::new();
 
             for (comm, cp) in communities.iter().zip(plans.iter()) {
-                let sale_srcs: &[String] =
-                    &cp.sale_plan[..cp.sale_plan.len().min(cp.sale_wave0_n)];
-                for src_id in sale_srcs {
+                let wave0_srcs: &[String] = &cp.plan[..cp.plan.len().min(cp.wave0_n)];
+                for src_id in wave0_srcs {
                     let key = (
                         src_id.clone(),
                         comm.city_code.clone(),
@@ -1685,9 +1726,7 @@ impl SourceManager {
                     }
                 }
 
-                let rent_srcs: &[String] =
-                    &cp.rent_plan[..cp.rent_plan.len().min(cp.rent_wave0_n)];
-                for src_id in rent_srcs {
+                for src_id in wave0_srcs {
                     let key = (
                         src_id.clone(),
                         comm.city_code.clone(),
@@ -1705,7 +1744,7 @@ impl SourceManager {
                     }
                 }
 
-                if let Some(bm_src) = cp.bm_plan.first() {
+                if let Some(bm_src) = cp.plan.first() {
                     if !(bm_src == "fang" && comm.fang_newcode.is_empty()) {
                         let key = (
                             bm_src.clone(),
@@ -1756,12 +1795,11 @@ impl SourceManager {
                 wave_title,
                 queues,
                 &mut pool,
-                &mut five8_budget_used,
+                five8_budget_used,
                 &on_progress,
             );
         }
 
-        // Deficit-only Supplemental Fallback Waves 1..KNOWN_SOURCES.len()
         let target_min = global_cfg.min_samples_before_fallback;
         for wave_idx in 1..KNOWN_SOURCES.len() {
             let mut queues: BTreeMap<String, Vec<PlatformTask>> = BTreeMap::new();
@@ -1770,22 +1808,14 @@ impl SourceManager {
             let mut seen_bm: HashSet<BenchmarkTaskKey> = HashSet::new();
 
             for (comm, cp) in communities.iter().zip(plans.iter()) {
-                if cp.sale_wave0_n >= cp.sale_plan.len()
-                    && cp.rent_wave0_n >= cp.rent_plan.len()
-                    && wave_idx >= cp.bm_plan.len()
-                {
+                if wave_idx >= cp.plan.len() {
                     continue;
                 }
-                if KNOWN_SOURCES.contains(&cp.strategy.as_str()) {
-                    if cp.sale_plan.len() <= 1 && cp.rent_plan.len() <= 1 && cp.bm_plan.len() <= 1 {
-                        continue;
-                    }
-                }
 
-                if wave_idx >= cp.sale_wave0_n && wave_idx < cp.sale_plan.len() {
+                if wave_idx >= cp.wave0_n {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
-                    for prev_src in &cp.sale_plan[..wave_idx] {
+                    for prev_src in &cp.plan[..wave_idx] {
                         let k = (
                             prev_src.clone(),
                             comm.city_code.clone(),
@@ -1801,7 +1831,7 @@ impl SourceManager {
                         }
                     }
                     if count_matched_eligible(&acc, comm, "sale") < target_min {
-                        let next_src = &cp.sale_plan[wave_idx];
+                        let next_src = &cp.plan[wave_idx];
                         let key = (
                             next_src.clone(),
                             comm.city_code.clone(),
@@ -1821,12 +1851,10 @@ impl SourceManager {
                                 });
                         }
                     }
-                }
 
-                if wave_idx >= cp.rent_wave0_n && wave_idx < cp.rent_plan.len() {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
-                    for prev_src in &cp.rent_plan[..wave_idx] {
+                    for prev_src in &cp.plan[..wave_idx] {
                         let k = (
                             prev_src.clone(),
                             comm.city_code.clone(),
@@ -1841,7 +1869,7 @@ impl SourceManager {
                         }
                     }
                     if count_matched_eligible(&acc, comm, "rent") < target_min {
-                        let next_src = &cp.rent_plan[wave_idx];
+                        let next_src = &cp.plan[wave_idx];
                         let key = (
                             next_src.clone(),
                             comm.city_code.clone(),
@@ -1860,43 +1888,41 @@ impl SourceManager {
                     }
                 }
 
-                if wave_idx < cp.bm_plan.len() {
-                    let has_bm = cp.bm_plan[..wave_idx].iter().any(|prev_src| {
-                        let k = (
-                            prev_src.clone(),
+                let has_bm = cp.plan[..wave_idx].iter().any(|prev_src| {
+                    let k = (
+                        prev_src.clone(),
+                        comm.city_code.clone(),
+                        comm.fang_newcode.clone(),
+                        comm.search_keyword.clone(),
+                    );
+                    pool.benchmarks
+                        .get(&k)
+                        .and_then(|o| o.as_ref())
+                        .map(|b| {
+                            b.benchmark_price_sqm.is_some()
+                                || b.weekly_price_sqm.is_some()
+                                || !b.community_name.is_empty()
+                        })
+                        .unwrap_or(false)
+                });
+                if !has_bm {
+                    let next_src = &cp.plan[wave_idx];
+                    if !(next_src == "fang" && comm.fang_newcode.is_empty()) {
+                        let key = (
+                            next_src.clone(),
                             comm.city_code.clone(),
                             comm.fang_newcode.clone(),
                             comm.search_keyword.clone(),
                         );
-                        pool.benchmarks
-                            .get(&k)
-                            .and_then(|o| o.as_ref())
-                            .map(|b| {
-                                b.benchmark_price_sqm.is_some()
-                                    || b.weekly_price_sqm.is_some()
-                                    || !b.community_name.is_empty()
-                            })
-                            .unwrap_or(false)
-                    });
-                    if !has_bm {
-                        let next_src = &cp.bm_plan[wave_idx];
-                        if !(next_src == "fang" && comm.fang_newcode.is_empty()) {
-                            let key = (
-                                next_src.clone(),
-                                comm.city_code.clone(),
-                                comm.fang_newcode.clone(),
-                                comm.search_keyword.clone(),
-                            );
-                            if !pool.benchmarks.contains_key(&key) && seen_bm.insert(key.clone()) {
-                                queues
-                                    .entry(next_src.clone())
-                                    .or_default()
-                                    .push(PlatformTask::Benchmark {
-                                        key,
-                                        city_info: cp.city_info.clone(),
-                                        label: format!("辅源基准 · {}", comm.display_name),
-                                    });
-                            }
+                        if !pool.benchmarks.contains_key(&key) && seen_bm.insert(key.clone()) {
+                            queues
+                                .entry(next_src.clone())
+                                .or_default()
+                                .push(PlatformTask::Benchmark {
+                                    key,
+                                    city_info: cp.city_info.clone(),
+                                    label: format!("辅源基准 · {}", comm.display_name),
+                                });
                         }
                     }
                 }
@@ -1910,7 +1936,7 @@ impl SourceManager {
                 &wave_title,
                 queues,
                 &mut pool,
-                &mut five8_budget_used,
+                five8_budget_used,
                 &on_progress,
             );
         }
@@ -1927,16 +1953,19 @@ impl SourceManager {
         let city_info = resolve_city(&comm.city).or_else(|| resolve_city(&comm.city_code));
         let strategy = self.effective_strategy(global_cfg, &comm.source_preference);
         let target_min = global_cfg.min_samples_before_fallback;
+        let source_plan = self.plan_sources(global_cfg, &strategy, city_info.as_ref());
+        let plan = source_plan.sources;
+        let wave0_n = source_plan.initial_wave_len;
 
-        let (sale_plan, sale_wave0_n) =
-            self.plan_sources_for_channel(global_cfg, &strategy, city_info.as_ref(), "sale");
         let sale = self.assemble_channel(
-            &sale_plan,
-            sale_wave0_n,
-            &strategy,
-            target_min,
-            comm,
-            "sale",
+            ChannelAssembleArgs {
+                plan: &plan,
+                initial_merge_n: wave0_n,
+                strategy: &strategy,
+                target_min,
+                comm,
+                listing_type: "sale",
+            },
             |src_id| {
                 let k = (
                     src_id.to_string(),
@@ -1948,15 +1977,15 @@ impl SourceManager {
             },
         );
 
-        let (rent_plan, rent_wave0_n) =
-            self.plan_sources_for_channel(global_cfg, &strategy, city_info.as_ref(), "rent");
         let rent = self.assemble_channel(
-            &rent_plan,
-            rent_wave0_n,
-            &strategy,
-            target_min,
-            comm,
-            "rent",
+            ChannelAssembleArgs {
+                plan: &plan,
+                initial_merge_n: wave0_n,
+                strategy: &strategy,
+                target_min,
+                comm,
+                listing_type: "rent",
+            },
             |src_id| {
                 let k = (
                     src_id.to_string(),
@@ -1967,10 +1996,8 @@ impl SourceManager {
             },
         );
 
-        let (bm_plan, _) =
-            self.plan_sources_for_channel(global_cfg, &strategy, city_info.as_ref(), "benchmark");
         let mut benchmark: Option<BenchmarkInfo> = None;
-        for src_id in &bm_plan {
+        for src_id in &plan {
             let k = (
                 src_id.clone(),
                 comm.city_code.clone(),
@@ -2002,17 +2029,20 @@ impl SourceManager {
 
     fn assemble_channel<'a, G>(
         &self,
-        plan: &[String],
-        initial_merge_n: usize,
-        strategy: &str,
-        target_min: usize,
-        comm: &Community,
-        listing_type: &str,
+        args: ChannelAssembleArgs<'_>,
         lookup: G,
     ) -> ChannelFetchOutcome
     where
         G: Fn(&str) -> Option<&'a SingleFetchRecord>,
     {
+        let ChannelAssembleArgs {
+            plan,
+            initial_merge_n,
+            strategy,
+            target_min,
+            comm,
+            listing_type,
+        } = args;
         let mut all_listings: Vec<ListingRecord> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut sources_used: Vec<String> = Vec::new();
@@ -2094,13 +2124,12 @@ impl SourceManager {
         ChannelFetchOutcome {
             listings: all_listings,
             sources_used,
-            attempts,
             errors,
             meta,
         }
     }
 
-    pub fn search_communities(
+    pub(crate) fn search_communities(
         &self,
         city_info: &CityInfo,
         keyword: &str,
@@ -2202,7 +2231,7 @@ impl SourceManager {
                         if name.is_empty() {
                             continue;
                         }
-                        let norm = name.replace(['·', '•', ' '], "").to_lowercase();
+                        let norm = norm_name(&name);
                         let dedup_k = if sf == "all" || sf == "multi_merge" {
                             (norm, src_id.clone())
                         } else {
@@ -2225,8 +2254,7 @@ impl SourceManager {
         (merged, sources_queried)
     }
 
-    /// Quick 1-shot Cookie / connectivity check for a single platform.
-    pub fn test_cookie(
+    pub(crate) fn test_cookie(
         &self,
         source_id: &str,
         city_query: &str,
@@ -2315,9 +2343,59 @@ impl SourceManager {
         }
     }
 
-    /// Live diagnostic probe across all 7 listing platforms + Lianjia/Beike supply
-    /// in separate per-platform sequential lanes (zero same-platform concurrency).
-    pub fn probe_all(&self, city_query: &str, keyword: &str) -> Result<Value, String> {
+    fn eval_probe_pair<F>(
+        &self,
+        id: &str,
+        name: &str,
+        probe_comm: &Community,
+        five8_blocked_msgs: Option<(&str, &str, bool)>,
+        fetch: F,
+    ) -> Value
+    where
+        F: FnOnce() -> (
+            Result<(Vec<ListingRecord>, Value), HttpError>,
+            Result<(Vec<ListingRecord>, Value), HttpError>,
+            Option<f64>,
+        ),
+    {
+        let t0 = Instant::now();
+        let (sr, rr, bm) = fetch();
+        let ms = t0.elapsed().as_millis() as u64;
+        let sale = eval_probe_channel(&sr, probe_comm, true);
+        let rent = eval_probe_channel(&rr, probe_comm, false);
+
+        if let Some((sale_msg, rent_msg, rent_first)) = five8_blocked_msgs {
+            if sr.is_ok() || rr.is_ok() {
+                self.telemetry.record_success(id, sale.matched + rent.matched, ms);
+                let checks = if rent_first { [(&rr, rent_msg), (&sr, sale_msg)] } else { [(&sr, sale_msg), (&rr, rent_msg)] };
+                for (res, msg) in checks {
+                    if let Err(HttpError::Blocked(_)) = res {
+                        self.telemetry.record_degraded(id, "degraded", msg);
+                        break;
+                    }
+                }
+            } else if let Err(e) = &sr {
+                self.telemetry.record_error(id, e, ms);
+            }
+        } else {
+            if let Err(e) = &sr { self.telemetry.record_error(id, e, ms); }
+            if let Err(e) = &rr { self.telemetry.record_error(id, e, ms); }
+            if sr.is_ok() || rr.is_ok() {
+                self.telemetry.record_success(id, sale.matched + rent.matched, ms);
+            }
+        }
+
+        let note = [&sale.error, &rent.error]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("；");
+        let status = classify_probe_status(sale.matched, rent.matched, bm, &note);
+        build_probe_row(id, name, status, ms, (sale, rent), bm, note)
+    }
+
+    pub(crate) fn probe_all(&self, city_query: &str, keyword: &str) -> Result<Value, String> {
         let city = resolve_city(city_query)
             .ok_or_else(|| format!("无法识别城市 '{city_query}'"))?;
         let kw = keyword.trim();
@@ -2354,183 +2432,54 @@ impl SourceManager {
             updated_at: String::new(),
         };
 
-        let eval_sale = |r: &Result<(Vec<ListingRecord>, Value), HttpError>,
-                         src: &str,
-                         ms: u64|
-         -> (usize, usize, Option<f64>, String) {
-            match r {
-                Ok((recs, _)) => {
-                    let matched: Vec<_> = recs
-                        .iter()
-                        .filter(|x| matches_community(x, &probe_comm) && x.unit_price_sqm.is_some())
-                        .collect();
-                    let vals: Vec<f64> = matched.iter().filter_map(|x| x.unit_price_sqm).collect();
-                    (
-                        recs.len(),
-                        matched.len(),
-                        median_of(&vals).map(|v| round_digits(v, 0)),
-                        String::new(),
-                    )
-                }
-                Err(e) => {
-                    self.telemetry.record_error(src, e, ms);
-                    (0, 0, None, e.to_string())
-                }
-            }
-        };
-        let eval_rent = |r: &Result<(Vec<ListingRecord>, Value), HttpError>,
-                         src: &str,
-                         ms: u64|
-         -> (usize, usize, Option<f64>, String) {
-            match r {
-                Ok((recs, _)) => {
-                    let matched: Vec<_> = recs
-                        .iter()
-                        .filter(|x| {
-                            matches_community(x, &probe_comm) && x.rent_per_sqm_month.is_some()
-                        })
-                        .collect();
-                    let vals: Vec<f64> =
-                        matched.iter().filter_map(|x| x.rent_per_sqm_month).collect();
-                    (
-                        recs.len(),
-                        matched.len(),
-                        median_of(&vals).map(|v| round_digits(v, 2)),
-                        String::new(),
-                    )
-                }
-                Err(e) => {
-                    self.telemetry.record_error(src, e, ms);
-                    (0, 0, None, e.to_string())
-                }
-            }
-        };
-        let classify = |sale_m: usize, rent_m: usize, bm: Option<f64>, se: &str, re: &str| -> &'static str {
-            if se.contains("AuthRequired") || re.contains("AuthRequired") {
-                "needs_cookie"
-            } else if sale_m > 0 || rent_m > 0 || bm.is_some() {
-                "ok"
-            } else if se.contains("SourceBlocked") || re.contains("SourceBlocked") {
-                "blocked"
-            } else if !se.is_empty() || !re.is_empty() {
-                "error"
-            } else {
-                "empty"
-            }
-        };
-
         let results: Vec<Value> = std::thread::scope(|scope| {
             let h_fang = scope.spawn(|| {
-                let t0 = Instant::now();
-                let sr = self.fang.fetch_sale_listings(&city.fang_code, kw, None, None);
-                let rr = self.fang.fetch_rent_listings(&city.fang_code, kw);
-                let xr = self.fang.search_communities(&city.fang_code, kw);
-                let ms = t0.elapsed().as_millis() as u64;
-                let (sraw, sm, smed, serr) = eval_sale(&sr, "fang", ms);
-                let (rraw, rm, rmed, rerr) = eval_rent(&rr, "fang", ms);
-                if sr.is_ok() || rr.is_ok() {
-                    self.telemetry.record_success("fang", sm + rm, ms);
-                }
-                let bm = xr
-                    .ok()
-                    .and_then(|v| v.first().and_then(|x| x.get("benchmark_price_sqm")).and_then(|x| x.as_f64()));
-                let st = classify(sm, rm, bm, &serr, &rerr);
-                json!({
-                    "id": "fang", "name": "房天下", "supported_city": true, "status": st,
-                    "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
-                    "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
-                    "benchmark_price_sqm": bm,
-                    "note": ([serr, rerr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
+                self.eval_probe_pair("fang", "房天下", &probe_comm, None, || {
+                    let sr = self.fang.fetch_sale_listings(&city.fang_code, kw, None, None);
+                    let rr = self.fang.fetch_rent_listings(&city.fang_code, kw);
+                    let bm = self.fang.search_communities(&city.fang_code, kw).ok().and_then(|v| {
+                        v.first().and_then(|x| x.get("benchmark_price_sqm")).and_then(|x| x.as_f64())
+                    });
+                    (sr, rr, bm)
                 })
             });
 
             let h_xfl = scope.spawn(|| {
-                let t0 = Instant::now();
-                let sr = self.xingfuli.fetch_sale_listings(&city.fang_code, kw);
-                let rr = self.xingfuli.fetch_rent_listings(&city.fang_code, kw);
-                let br = self.xingfuli.fetch_benchmark(&city.fang_code, kw);
-                let ms = t0.elapsed().as_millis() as u64;
-                let (sraw, sm, smed, serr) = eval_sale(&sr, "xingfuli", ms);
-                let (rraw, rm, rmed, rerr) = eval_rent(&rr, "xingfuli", ms);
-                if sr.is_ok() || rr.is_ok() {
-                    self.telemetry.record_success("xingfuli", sm + rm, ms);
-                }
-                let bm = br.ok().flatten().and_then(|b| b.benchmark_price_sqm);
-                let st = classify(sm, rm, bm, &serr, &rerr);
-                json!({
-                    "id": "xingfuli", "name": "幸福里", "supported_city": true, "status": st,
-                    "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
-                    "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
-                    "benchmark_price_sqm": bm,
-                    "note": ([serr, rerr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
+                self.eval_probe_pair("xingfuli", "幸福里", &probe_comm, None, || {
+                    let sr = self.xingfuli.fetch_sale_listings(&city.fang_code, kw);
+                    let rr = self.xingfuli.fetch_rent_listings(&city.fang_code, kw);
+                    let bm = self.xingfuli.fetch_benchmark(&city.fang_code, kw).ok().flatten().and_then(|b| b.benchmark_price_sqm);
+                    (sr, rr, bm)
                 })
             });
 
             let h_917 = scope.spawn(|| {
                 let Some(code) = city.fc917_code.as_deref() else {
-                    return json!({
-                        "id": "917fc", "name": "917房产网", "supported_city": false,
-                        "status": "unsupported_city", "latency_ms": 0,
-                        "note": format!("当前城市「{}」暂无 917房产网 独立分站", city.name),
-                    });
+                    return unsupported_probe_row("917fc", "917房产网", format!("当前城市「{}」暂无 917房产网 独立分站", city.name));
                 };
-                let t0 = Instant::now();
-                let sr = self.fc917.fetch_sale_listings(code, kw);
-                let rr = self.fc917.fetch_rent_listings(code, kw);
-                let br = self.fc917.fetch_benchmark(code, kw);
-                let ms = t0.elapsed().as_millis() as u64;
-                let (sraw, sm, smed, serr) = eval_sale(&sr, "917fc", ms);
-                let (rraw, rm, rmed, rerr) = eval_rent(&rr, "917fc", ms);
-                if sr.is_ok() || rr.is_ok() {
-                    self.telemetry.record_success("917fc", sm + rm, ms);
-                }
-                let bm = br.ok().flatten().and_then(|b| b.benchmark_price_sqm);
-                let st = classify(sm, rm, bm, &serr, &rerr);
-                json!({
-                    "id": "917fc", "name": "917房产网", "supported_city": true, "status": st,
-                    "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
-                    "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
-                    "benchmark_price_sqm": bm,
-                    "note": ([serr, rerr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
+                self.eval_probe_pair("917fc", "917房产网", &probe_comm, None, || {
+                    let sr = self.fc917.fetch_sale_listings(code, kw);
+                    let rr = self.fc917.fetch_rent_listings(code, kw);
+                    let bm = self.fc917.fetch_benchmark(code, kw).ok().flatten().and_then(|b| b.benchmark_price_sqm);
+                    (sr, rr, bm)
                 })
             });
 
             let h_5i5j = scope.spawn(|| {
                 let Some(code) = city.code_5i5j.as_deref() else {
-                    return json!({
-                        "id": "5i5j", "name": "我爱我家", "supported_city": false,
-                        "status": "unsupported_city", "latency_ms": 0,
-                        "note": format!("仅覆盖京沪杭宁苏津太锡昌常 10 城，不含「{}」", city.name),
-                    });
+                    return unsupported_probe_row("5i5j", "我爱我家", format!("仅覆盖京沪杭宁苏津太锡昌常 10 城，不含「{}」", city.name));
                 };
-                let t0 = Instant::now();
-                let sr = self.wiwj.fetch_sale_listings(code, kw);
-                let rr = self.wiwj.fetch_rent_listings(code, kw);
-                let br = self.wiwj.fetch_benchmark(code, kw);
-                let ms = t0.elapsed().as_millis() as u64;
-                let (sraw, sm, smed, serr) = eval_sale(&sr, "5i5j", ms);
-                let (rraw, rm, rmed, rerr) = eval_rent(&rr, "5i5j", ms);
-                if sr.is_ok() || rr.is_ok() {
-                    self.telemetry.record_success("5i5j", sm + rm, ms);
-                }
-                let bm = br.ok().flatten().and_then(|b| b.benchmark_price_sqm);
-                let st = classify(sm, rm, bm, &serr, &rerr);
-                json!({
-                    "id": "5i5j", "name": "我爱我家", "supported_city": true, "status": st,
-                    "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
-                    "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
-                    "benchmark_price_sqm": bm,
-                    "note": ([serr, rerr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
+                self.eval_probe_pair("5i5j", "我爱我家", &probe_comm, None, || {
+                    let sr = self.wiwj.fetch_sale_listings(code, kw);
+                    let rr = self.wiwj.fetch_rent_listings(code, kw);
+                    let bm = self.wiwj.fetch_benchmark(code, kw).ok().flatten().and_then(|b| b.benchmark_price_sqm);
+                    (sr, rr, bm)
                 })
             });
 
             let h_beike = scope.spawn(|| {
                 if city.lianjia_code.is_none() {
-                    return json!({
-                        "id": "beike", "name": "贝壳找房", "supported_city": false,
-                        "status": "unsupported_city", "latency_ms": 0,
-                        "note": format!("城市「{}」暂未配置贝壳编码", city.name),
-                    });
+                    return unsupported_probe_row("beike", "贝壳找房", format!("城市「{}」暂未配置贝壳编码", city.name));
                 }
                 match self.telemetry.can_attempt("beike") {
                     Err(reason) => return json!({
@@ -2546,10 +2495,10 @@ impl SourceManager {
                 let rr = can_continue().then(|| self.beike.fetch_rent_listings(&city, kw));
                 let br = can_continue().then(|| self.beike.fetch_benchmark(&city, kw));
                 let ms = t0.elapsed().as_millis() as u64;
-                let (sraw, sm, smed, serr) = eval_sale(&sr, "beike", ms);
-                let (rraw, rm, rmed, rerr) = rr.as_ref()
-                    .map(|r| eval_rent(r, "beike", ms))
-                    .unwrap_or_default();
+                if let Err(e) = &sr { self.telemetry.record_error("beike", e, ms); }
+                if let Some(Err(e)) = &rr { self.telemetry.record_error("beike", e, ms); }
+                let sale = eval_probe_channel(&sr, &probe_comm, true);
+                let rent = rr.as_ref().map(|r| eval_probe_channel(r, &probe_comm, false)).unwrap_or_default();
                 let (bm, berr) = match br {
                     Some(Ok(info)) => (info.and_then(|b| b.benchmark_price_sqm), String::new()),
                     Some(Err(e)) => {
@@ -2558,124 +2507,35 @@ impl SourceManager {
                     }
                     None => (None, String::new()),
                 };
-                if serr.is_empty() && rerr.is_empty() && berr.is_empty() {
-                    self.telemetry.record_success("beike", sm + rm, ms);
+                if sale.error.is_empty() && rent.error.is_empty() && berr.is_empty() {
+                    self.telemetry.record_success("beike", sale.matched + rent.matched, ms);
                 }
-                let note = [serr, rerr, berr].into_iter()
-                    .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；");
+                let note = [sale.error.clone(), rent.error.clone(), berr]
+                    .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；");
                 let st = if self.beike.needs_login() {
                     "needs_cookie"
                 } else if self.beike.is_blocked() {
                     "blocked"
                 } else {
-                    classify(sm, rm, bm, &note, "")
+                    classify_probe_status(sale.matched, rent.matched, bm, &note)
                 };
-                json!({
-                    "id": "beike", "name": "贝壳找房", "supported_city": true, "status": st,
-                    "latency_ms": ms, "sale_raw": sraw, "sale_matched": sm, "sale_unit_median": smed,
-                    "rent_raw": rraw, "rent_matched": rm, "rent_unit_median": rmed,
-                    "benchmark_price_sqm": bm,
-                    "note": note,
-                })
+                build_probe_row("beike", "贝壳找房", st, ms, (sale, rent), bm, note)
             });
 
             // 58 & Anjuke share one polite pacing group; run Anjuke then 58 sequentially in one lane
             // so we NEVER hit 58 Group's shared anti-bot backend concurrently during probe!
             let h_58_group = scope.spawn(|| {
                 let acode = city.effective_anjuke_code();
-                let t0 = Instant::now();
-                let sr_a = self.anjuke.fetch_sale_listings(acode, kw);
-                let rr_a = self.anjuke.fetch_rent_listings(acode, kw);
-                let ms_a = t0.elapsed().as_millis() as u64;
-                let (sraw_a, sm_a, smed_a, serr_a) = match &sr_a {
-                    Ok((recs, _)) => {
-                        let matched: Vec<_> = recs
-                            .iter()
-                            .filter(|x| matches_community(x, &probe_comm) && x.unit_price_sqm.is_some())
-                            .collect();
-                        let vals: Vec<f64> = matched.iter().filter_map(|x| x.unit_price_sqm).collect();
-                        (recs.len(), matched.len(), median_of(&vals).map(|v| round_digits(v, 0)), String::new())
-                    }
-                    Err(e) => (0, 0, None, e.to_string()),
-                };
-                let (rraw_a, rm_a, rmed_a, rerr_a) = match &rr_a {
-                    Ok((recs, _)) => {
-                        let matched: Vec<_> = recs
-                            .iter()
-                            .filter(|x| matches_community(x, &probe_comm) && x.rent_per_sqm_month.is_some())
-                            .collect();
-                        let vals: Vec<f64> = matched.iter().filter_map(|x| x.rent_per_sqm_month).collect();
-                        (recs.len(), matched.len(), median_of(&vals).map(|v| round_digits(v, 2)), String::new())
-                    }
-                    Err(e) => (0, 0, None, e.to_string()),
-                };
-                if sr_a.is_ok() || rr_a.is_ok() {
-                    self.telemetry.record_success("anjuke", sm_a + rm_a, ms_a);
-                    if let Err(HttpError::Blocked(_)) = &sr_a {
-                        self.telemetry.record_degraded("anjuke", "degraded", "售房端遇验证码已隔离，租房端可用");
-                    } else if let Err(HttpError::Blocked(_)) = &rr_a {
-                        self.telemetry.record_degraded("anjuke", "degraded", "租房端遇验证码已隔离，售房端可用");
-                    }
-                } else if let Err(e) = &sr_a {
-                    self.telemetry.record_error("anjuke", e, ms_a);
-                } else if let Err(e) = &rr_a {
-                    self.telemetry.record_error("anjuke", e, ms_a);
-                }
-                let st_a = classify(sm_a, rm_a, None, &serr_a, &rerr_a);
-                let row_ajk = json!({
-                    "id": "anjuke", "name": "安居客移动", "supported_city": true, "status": st_a,
-                    "latency_ms": ms_a, "sale_raw": sraw_a, "sale_matched": sm_a, "sale_unit_median": smed_a,
-                    "rent_raw": rraw_a, "rent_matched": rm_a, "rent_unit_median": rmed_a,
-                    "benchmark_price_sqm": Value::Null,
-                    "note": ([serr_a, rerr_a].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
-                });
-
-                let t1 = Instant::now();
-                let sr_w = self.wuba.fetch_sale_listings(&city.fang_code, kw);
-                let rr_w = self.wuba.fetch_rent_listings(&city.fang_code, kw);
-                let ms_w = t1.elapsed().as_millis() as u64;
-                let (sraw_w, sm_w, smed_w, serr_w) = match &sr_w {
-                    Ok((recs, _)) => {
-                        let matched: Vec<_> = recs
-                            .iter()
-                            .filter(|x| matches_community(x, &probe_comm) && x.unit_price_sqm.is_some())
-                            .collect();
-                        let vals: Vec<f64> = matched.iter().filter_map(|x| x.unit_price_sqm).collect();
-                        (recs.len(), matched.len(), median_of(&vals).map(|v| round_digits(v, 0)), String::new())
-                    }
-                    Err(e) => (0, 0, None, e.to_string()),
-                };
-                let (rraw_w, rm_w, rmed_w, rerr_w) = match &rr_w {
-                    Ok((recs, _)) => {
-                        let matched: Vec<_> = recs
-                            .iter()
-                            .filter(|x| matches_community(x, &probe_comm) && x.rent_per_sqm_month.is_some())
-                            .collect();
-                        let vals: Vec<f64> = matched.iter().filter_map(|x| x.rent_per_sqm_month).collect();
-                        (recs.len(), matched.len(), median_of(&vals).map(|v| round_digits(v, 2)), String::new())
-                    }
-                    Err(e) => (0, 0, None, e.to_string()),
-                };
-                if sr_w.is_ok() || rr_w.is_ok() {
-                    self.telemetry.record_success("wuba", sm_w + rm_w, ms_w);
-                    if let Err(HttpError::Blocked(_)) = &rr_w {
-                        self.telemetry.record_degraded("wuba", "degraded", "租房端遇风控已隔离，二手房端可用");
-                    } else if let Err(HttpError::Blocked(_)) = &sr_w {
-                        self.telemetry.record_degraded("wuba", "degraded", "售房端遇风控已隔离，租房端可用");
-                    }
-                } else if let Err(e) = &sr_w {
-                    self.telemetry.record_error("wuba", e, ms_w);
-                } else if let Err(e) = &rr_w {
-                    self.telemetry.record_error("wuba", e, ms_w);
-                }
-                let st_w = classify(sm_w, rm_w, None, &serr_w, &rerr_w);
-                let row_wuba = json!({
-                    "id": "wuba", "name": "58同城移动", "supported_city": true, "status": st_w,
-                    "latency_ms": ms_w, "sale_raw": sraw_w, "sale_matched": sm_w, "sale_unit_median": smed_w,
-                    "rent_raw": rraw_w, "rent_matched": rm_w, "rent_unit_median": rmed_w,
-                    "benchmark_price_sqm": Value::Null,
-                    "note": ([serr_w, rerr_w].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("；")),
-                });
+                let row_ajk = self.eval_probe_pair(
+                    "anjuke", "安居客移动", &probe_comm,
+                    Some(("售房端遇验证码已隔离，租房端可用", "租房端遇验证码已隔离，售房端可用", false)),
+                    || (self.anjuke.fetch_sale_listings(acode, kw), self.anjuke.fetch_rent_listings(acode, kw), None),
+                );
+                let row_wuba = self.eval_probe_pair(
+                    "wuba", "58同城移动", &probe_comm,
+                    Some(("售房端遇风控已隔离，租房端可用", "租房端遇风控已隔离，二手房端可用", true)),
+                    || (self.wuba.fetch_sale_listings(&city.fang_code, kw), self.wuba.fetch_rent_listings(&city.fang_code, kw), None),
+                );
                 (row_ajk, row_wuba)
             });
 
@@ -2707,18 +2567,23 @@ impl SourceManager {
                 }
             });
 
-            let (row_ajk, row_wuba) = h_58_group
-                .join()
-                .unwrap_or_else(|_| (json!({"id":"anjuke","status":"error"}), json!({"id":"wuba","status":"error"})));
+            let (row_ajk, row_wuba) = h_58_group.join().unwrap_or_else(|payload| {
+                let detail = panic_payload_message(payload.as_ref());
+                eprintln!("[sources] probe worker 'anjuke/wuba' panicked: {detail}");
+                (
+                    json!({"id": "anjuke", "status": "error"}),
+                    json!({"id": "wuba", "status": "error"}),
+                )
+            });
             vec![
-                h_beike.join().unwrap_or_else(|_| json!({"id": "beike", "status": "error"})),
-                h_xfl.join().unwrap_or_else(|_| json!({"id": "xingfuli", "status": "error"})),
-                h_fang.join().unwrap_or_else(|_| json!({"id": "fang", "status": "error"})),
-                h_917.join().unwrap_or_else(|_| json!({"id": "917fc", "status": "error"})),
-                h_5i5j.join().unwrap_or_else(|_| json!({"id": "5i5j", "status": "error"})),
+                join_probe_row("beike", h_beike),
+                join_probe_row("xingfuli", h_xfl),
+                join_probe_row("fang", h_fang),
+                join_probe_row("917fc", h_917),
+                join_probe_row("5i5j", h_5i5j),
                 row_ajk,
                 row_wuba,
-                h_lj.join().unwrap_or_else(|_| json!({"id": "lianjia_beike", "status": "error"})),
+                join_probe_row("lianjia_beike", h_lj),
             ]
         });
 

@@ -1,22 +1,10 @@
-/* ==========================================================================
-   Architectural Liquid Glass Design System — Dual Mode (Light & Dark)
-   6 Curated Mainstream Online Design-System Palettes:
-   1. Tailwind CSS v4 (Emerald + Sky + Slate + Rose)
-   2. Apple HIG (System Blue + Indigo/Purple + Teal + Green)
-   3. Stripe Design (Blurple #635BFF + Cyan #00D4AA + Deep Navy #0A2540)
-   4. Catppuccin (Latte Light + Mocha Dark)
-   5. Nord Theme (Snow Storm Light + Polar Night Dark + Frost + Aurora)
-   6. Rosé Pine (Dawn Light + Main Dark)
-   ========================================================================== */
-
 :root {
-  --radius-sm: 8px;
+  --chrome-h: 46px;
   --radius-md: 14px;
   --radius-lg: 18px;
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-fluid: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* Fallback palette tokens (Tailwind CSS v4 Emerald Light) */
   --bg-canvas: #f1f5f9;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #f8fafc 0%, #f1f5f9 48%, #e2e8f0 100%);
   --surface-rgb: 255, 255, 255;
@@ -29,7 +17,6 @@
 
   --accent: #059669;
   --accent-rgb: 5, 150, 105;
-  --accent-light: #10b981;
   --accent-deep: #047857;
   --accent-btn-bg: linear-gradient(138deg, #10b981 0%, #059669 52%, #047857 100%);
   --accent-hero-grad: linear-gradient(135deg, #047857 0%, #10b981 100%);
@@ -40,7 +27,6 @@
 
   --river: #0284c7;
   --river-rgb: 2, 132, 199;
-  --river-light: #38bdf8;
   --river-bar-from: #0284c7;
   --river-bar-to: #38bdf8;
   --river-pill-bg: linear-gradient(135deg, #0284c7, #0369a1);
@@ -53,17 +39,12 @@
   --orb-3: radial-gradient(circle, rgba(94, 234, 212, 0.42) 0%, rgba(125, 211, 252, 0.18) 60%, transparent 100%);
 }
 
-/* ==========================================================================
-   Structural Glass Surfaces — Light Mode vs Dark Mode
-   ========================================================================== */
-
 :root,
 html[data-theme="light"] {
   color-scheme: light;
 
   --accent-soft: rgba(var(--accent-rgb), 0.11);
   --accent-border: rgba(var(--accent-rgb), 0.36);
-  --river-soft: rgba(var(--river-rgb), 0.10);
   --warn-soft: rgba(var(--warn-rgb), 0.10);
 
   --glass-bg: linear-gradient(145deg, rgba(var(--surface-rgb), 0.76) 0%, rgba(var(--surface-rgb), 0.50) 100%);
@@ -141,7 +122,6 @@ html[data-theme="dark"] {
 
   --accent-soft: rgba(var(--accent-rgb), 0.17);
   --accent-border: rgba(var(--accent-rgb), 0.42);
-  --river-soft: rgba(var(--river-rgb), 0.16);
   --warn-soft: rgba(var(--warn-rgb), 0.16);
 
   --glass-bg: linear-gradient(145deg, rgba(var(--surface-elevated-rgb), 0.72) 0%, rgba(var(--surface-rgb), 0.56) 100%);
@@ -214,11 +194,6 @@ html[data-theme="dark"] {
   --sync-banner-ink: var(--accent);
 }
 
-/* ==========================================================================
-   6 Mainstream Official Online Palettes × Light & Dark Modes
-   ========================================================================== */
-
-/* 1. Tailwind CSS v4 — Emerald + Sky + Slate + Rose */
 html[data-palette="tailwind-emerald"][data-theme="dark"] {
   --bg-canvas: #020618;
   --bg-canvas-grad: radial-gradient(circle at 14% 12%, #0f172b 0%, #090f20 52%, #020618 100%);
@@ -232,7 +207,6 @@ html[data-palette="tailwind-emerald"][data-theme="dark"] {
 
   --accent: #34d399;
   --accent-rgb: 52, 211, 153;
-  --accent-light: #6ee7b7;
   --accent-deep: #10b981;
   --accent-btn-bg: linear-gradient(138deg, #10b981 0%, #059669 55%, #047857 100%);
   --accent-hero-grad: linear-gradient(135deg, #34d399 0%, #6ee7b7 100%);
@@ -243,7 +217,6 @@ html[data-palette="tailwind-emerald"][data-theme="dark"] {
 
   --river: #38bdf8;
   --river-rgb: 56, 189, 248;
-  --river-light: #7dd3fc;
   --river-bar-from: #0284c7;
   --river-bar-to: #38bdf8;
   --river-pill-bg: linear-gradient(135deg, #0284c7, #0369a1);
@@ -256,7 +229,6 @@ html[data-palette="tailwind-emerald"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(20, 184, 166, 0.40) 0%, rgba(2, 132, 199, 0.14) 60%, transparent 100%);
 }
 
-/* 2. Apple HIG — macOS / iOS / visionOS System Colors */
 html[data-palette="apple-liquid"][data-theme="light"] {
   --bg-canvas: #eef2f7;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #f8fafd 0%, #eef2f7 48%, #e4eaf3 100%);
@@ -270,7 +242,6 @@ html[data-palette="apple-liquid"][data-theme="light"] {
 
   --accent: #007aff;
   --accent-rgb: 0, 122, 255;
-  --accent-light: #5ac8fa;
   --accent-deep: #0058cc;
   --accent-btn-bg: linear-gradient(138deg, #007aff 0%, #0062d6 55%, #0050b8 100%);
   --accent-hero-grad: linear-gradient(135deg, #0058cc 0%, #007aff 55%, #0ea5e9 100%);
@@ -281,7 +252,6 @@ html[data-palette="apple-liquid"][data-theme="light"] {
 
   --river: #5856d6;
   --river-rgb: 88, 86, 214;
-  --river-light: #af52de;
   --river-bar-from: #5856d6;
   --river-bar-to: #af52de;
   --river-pill-bg: linear-gradient(135deg, #5856d6, #4340b8);
@@ -307,7 +277,6 @@ html[data-palette="apple-liquid"][data-theme="dark"] {
 
   --accent: #389bff;
   --accent-rgb: 10, 132, 255;
-  --accent-light: #64d2ff;
   --accent-deep: #0a84ff;
   --accent-btn-bg: linear-gradient(138deg, #0a84ff 0%, #006ce0 55%, #0058c4 100%);
   --accent-hero-grad: linear-gradient(135deg, #389bff 0%, #64d2ff 100%);
@@ -318,7 +287,6 @@ html[data-palette="apple-liquid"][data-theme="dark"] {
 
   --river: #bf5af2;
   --river-rgb: 191, 90, 242;
-  --river-light: #d78dff;
   --river-bar-from: #5e5ce6;
   --river-bar-to: #bf5af2;
   --river-pill-bg: linear-gradient(135deg, #5e5ce6, #7a42cc);
@@ -331,7 +299,6 @@ html[data-palette="apple-liquid"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(48, 209, 88, 0.34) 0%, rgba(100, 210, 255, 0.14) 60%, transparent 100%);
 }
 
-/* 3. Stripe Design System — Blurple #635BFF + Cyan #00D4AA + Deep Navy #0A2540 */
 html[data-palette="stripe-blurple"][data-theme="light"] {
   --bg-canvas: #f6f9fc;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #ffffff 0%, #f6f9fc 48%, #eaeff7 100%);
@@ -345,7 +312,6 @@ html[data-palette="stripe-blurple"][data-theme="light"] {
 
   --accent: #635bff;
   --accent-rgb: 99, 91, 255;
-  --accent-light: #817bff;
   --accent-deep: #533afd;
   --accent-btn-bg: linear-gradient(138deg, #635bff 0%, #533afd 60%, #4630d8 100%);
   --accent-hero-grad: linear-gradient(135deg, #533afd 0%, #635bff 55%, #00b894 100%);
@@ -356,7 +322,6 @@ html[data-palette="stripe-blurple"][data-theme="light"] {
 
   --river: #008c70;
   --river-rgb: 0, 180, 144;
-  --river-light: #00d4aa;
   --river-bar-from: #009c7e;
   --river-bar-to: #00d4aa;
   --river-pill-bg: linear-gradient(135deg, #008c70, #006f58);
@@ -382,7 +347,6 @@ html[data-palette="stripe-blurple"][data-theme="dark"] {
 
   --accent: #9590ff;
   --accent-rgb: 149, 144, 255;
-  --accent-light: #b3afff;
   --accent-deep: #635bff;
   --accent-btn-bg: linear-gradient(138deg, #635bff 0%, #533afd 60%, #452ee0 100%);
   --accent-hero-grad: linear-gradient(135deg, #9590ff 0%, #00d4aa 100%);
@@ -393,7 +357,6 @@ html[data-palette="stripe-blurple"][data-theme="dark"] {
 
   --river: #00d4aa;
   --river-rgb: 0, 212, 170;
-  --river-light: #63f0d4;
   --river-bar-from: #00a887;
   --river-bar-to: #00d4aa;
   --river-pill-bg: linear-gradient(135deg, #008c70, #006e58);
@@ -406,7 +369,6 @@ html[data-palette="stripe-blurple"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(56, 189, 248, 0.36) 0%, rgba(99, 91, 255, 0.16) 60%, transparent 100%);
 }
 
-/* 4. Catppuccin — Latte (Light) & Mocha (Dark) Official */
 html[data-palette="catppuccin"][data-theme="light"] {
   --bg-canvas: #eff1f5;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #f7f8fb 0%, #eff1f5 48%, #e6e9ef 100%);
@@ -420,7 +382,6 @@ html[data-palette="catppuccin"][data-theme="light"] {
 
   --accent: #8839ef;
   --accent-rgb: 136, 57, 239;
-  --accent-light: #a66cf5;
   --accent-deep: #6f26cf;
   --accent-btn-bg: linear-gradient(138deg, #8839ef 0%, #722bd6 55%, #5e20b8 100%);
   --accent-hero-grad: linear-gradient(135deg, #722bd6 0%, #8839ef 55%, #1e66f5 100%);
@@ -431,7 +392,6 @@ html[data-palette="catppuccin"][data-theme="light"] {
 
   --river: #179299;
   --river-rgb: 23, 146, 153;
-  --river-light: #209fb5;
   --river-bar-from: #179299;
   --river-bar-to: #209fb5;
   --river-pill-bg: linear-gradient(135deg, #179299, #107378);
@@ -457,7 +417,6 @@ html[data-palette="catppuccin"][data-theme="dark"] {
 
   --accent: #cba6f7;
   --accent-rgb: 203, 166, 247;
-  --accent-light: #dcc4fa;
   --accent-deep: #8839ef;
   --accent-btn-bg: linear-gradient(138deg, #8839ef 0%, #722bd6 55%, #5f22b8 100%);
   --accent-hero-grad: linear-gradient(135deg, #cba6f7 0%, #89b4fa 100%);
@@ -468,7 +427,6 @@ html[data-palette="catppuccin"][data-theme="dark"] {
 
   --river: #94e2d5;
   --river-rgb: 148, 226, 213;
-  --river-light: #74c7ec;
   --river-bar-from: #4cb5ab;
   --river-bar-to: #94e2d5;
   --river-pill-bg: linear-gradient(135deg, #179299, #117278);
@@ -481,7 +439,6 @@ html[data-palette="catppuccin"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(148, 226, 213, 0.36) 0%, rgba(166, 227, 161, 0.12) 60%, transparent 100%);
 }
 
-/* 5. Nord Theme — Snow Storm (Light) & Polar Night (Dark) Official */
 html[data-palette="nord"][data-theme="light"] {
   --bg-canvas: #eceff4;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #f5f7fa 0%, #eceff4 48%, #e5e9f0 100%);
@@ -495,7 +452,6 @@ html[data-palette="nord"][data-theme="light"] {
 
   --accent: #5e81ac;
   --accent-rgb: 94, 129, 172;
-  --accent-light: #81a1c1;
   --accent-deep: #49698f;
   --accent-btn-bg: linear-gradient(138deg, #5e81ac 0%, #4e7099 55%, #416085 100%);
   --accent-hero-grad: linear-gradient(135deg, #49698f 0%, #5e81ac 55%, #67a3b4 100%);
@@ -506,7 +462,6 @@ html[data-palette="nord"][data-theme="light"] {
 
   --river: #4b8280;
   --river-rgb: 75, 130, 128;
-  --river-light: #8fbcbb;
   --river-bar-from: #568e8c;
   --river-bar-to: #8fbcbb;
   --river-pill-bg: linear-gradient(135deg, #4b8280, #3a6866);
@@ -532,7 +487,6 @@ html[data-palette="nord"][data-theme="dark"] {
 
   --accent: #88c0d0;
   --accent-rgb: 136, 192, 208;
-  --accent-light: #8fbcbb;
   --accent-deep: #5e81ac;
   --accent-btn-bg: linear-gradient(138deg, #5e81ac 0%, #4d6f98 55%, #416085 100%);
   --accent-hero-grad: linear-gradient(135deg, #88c0d0 0%, #a3be8c 100%);
@@ -543,7 +497,6 @@ html[data-palette="nord"][data-theme="dark"] {
 
   --river: #a3be8c;
   --river-rgb: 163, 190, 140;
-  --river-light: #bdd4a8;
   --river-bar-from: #73945d;
   --river-bar-to: #a3be8c;
   --river-pill-bg: linear-gradient(135deg, #5e7e4b, #4a6639);
@@ -556,7 +509,6 @@ html[data-palette="nord"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(143, 188, 187, 0.36) 0%, rgba(163, 190, 140, 0.14) 60%, transparent 100%);
 }
 
-/* 6. Rosé Pine — Dawn (Light) & Main (Dark) Official */
 html[data-palette="rose-pine"][data-theme="light"] {
   --bg-canvas: #faf4ed;
   --bg-canvas-grad: radial-gradient(circle at 12% 10%, #fffaf3 0%, #faf4ed 48%, #f2e9e1 100%);
@@ -570,7 +522,6 @@ html[data-palette="rose-pine"][data-theme="light"] {
 
   --accent: #b4637a;
   --accent-rgb: 180, 99, 122;
-  --accent-light: #d7827e;
   --accent-deep: #964c62;
   --accent-btn-bg: linear-gradient(138deg, #b4637a 0%, #9c4f66 55%, #863f54 100%);
   --accent-hero-grad: linear-gradient(135deg, #9c4f66 0%, #b4637a 55%, #d7827e 100%);
@@ -581,7 +532,6 @@ html[data-palette="rose-pine"][data-theme="light"] {
 
   --river: #286983;
   --river-rgb: 40, 105, 131;
-  --river-light: #56949f;
   --river-bar-from: #286983;
   --river-bar-to: #56949f;
   --river-pill-bg: linear-gradient(135deg, #286983, #1e5266);
@@ -607,7 +557,6 @@ html[data-palette="rose-pine"][data-theme="dark"] {
 
   --accent: #eb6f92;
   --accent-rgb: 235, 111, 146;
-  --accent-light: #ebbcba;
   --accent-deep: #b4637a;
   --accent-btn-bg: linear-gradient(138deg, #b4637a 0%, #9b4e65 55%, #843d53 100%);
   --accent-hero-grad: linear-gradient(135deg, #eb6f92 0%, #ebbcba 100%);
@@ -618,7 +567,6 @@ html[data-palette="rose-pine"][data-theme="dark"] {
 
   --river: #9ccfd8;
   --river-rgb: 156, 207, 216;
-  --river-light: #c4a7e7;
   --river-bar-from: #31748f;
   --river-bar-to: #9ccfd8;
   --river-pill-bg: linear-gradient(135deg, #31748f, #245b70);
@@ -631,7 +579,6 @@ html[data-palette="rose-pine"][data-theme="dark"] {
   --orb-3: radial-gradient(circle, rgba(156, 207, 216, 0.34) 0%, rgba(246, 193, 119, 0.12) 60%, transparent 100%);
 }
 
-/* Smooth cross-fade when user switches theme or palette */
 html.theme-transitioning,
 html.theme-transitioning *,
 html.theme-transitioning *::before,
@@ -644,10 +591,6 @@ html.theme-transitioning *::after {
     fill 0.28s var(--ease-fluid),
     stroke 0.28s var(--ease-fluid) !important;
 }
-
-/* ==========================================================================
-   Base Reset & Scrollbars
-   ========================================================================== */
 
 *, *::before, *::after {
   box-sizing: border-box;
@@ -689,10 +632,6 @@ html, body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
 }
-
-/* ==========================================================================
-   Ambient Liquid Backdrop (Refracted through all frosted glass layers)
-   ========================================================================== */
 
 .ambient-canvas {
   position: fixed;
@@ -774,18 +713,6 @@ html, body {
   overflow: hidden;
 }
 
-/* ==========================================================================
-   Glass Material Primitives & Pointer-Reactive Specular Optics
-   ========================================================================== */
-
-.glass-chrome {
-  background: var(--glass-bg-strong);
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
-  border: 1px solid var(--glass-rim);
-  box-shadow: var(--glass-shadow);
-}
-
 .glass-panel {
   background: var(--glass-bg);
   backdrop-filter: blur(24px) saturate(182%);
@@ -831,28 +758,6 @@ html, body {
   z-index: 1;
 }
 
-/* ==========================================================================
-   Floating Glass Topbar & Theme/Palette Dock
-   ========================================================================== */
-
-.topbar {
-  position: sticky;
-  top: 10px;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 11px 20px;
-  border-radius: var(--radius-lg);
-}
-
-.topbar-brand {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-}
-
 .brand-emblem {
   width: 34px;
   height: 34px;
@@ -883,38 +788,6 @@ html, body {
   transform: rotate(45deg);
 }
 
-.brand-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.brand-title {
-  margin: 0;
-  font-size: 16.5px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-}
-
-.desktop-mode-pill {
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
-  padding: 1.5px 7px;
-  border-radius: 999px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  line-height: 1.4;
-}
-
-/* Native Desktop App Polish (standalone --app window) */
-html.is-desktop .app-shell {
-  padding-top: 8px;
-}
-
-html.is-desktop .topbar,
 html.is-desktop .sidebar-head,
 html.is-desktop .segmented,
 html.is-desktop .tabs,
@@ -925,20 +798,6 @@ html.is-desktop .theme-popover {
   user-select: none;
 }
 
-.brand-sub {
-  margin: 1px 0 0;
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* Theme & Palette Glass Dock */
 .theme-dock {
   position: relative;
   display: inline-flex;
@@ -993,7 +852,6 @@ html.is-desktop .theme-popover {
   height: 16px;
 }
 
-/* Show Moon in Light mode (click to go dark), Sun in Dark mode (click to go light) */
 html[data-theme="light"] .theme-icon-btn .icon-sun { display: none; }
 html[data-theme="light"] .theme-icon-btn .icon-moon { display: block; }
 html[data-theme="dark"] .theme-icon-btn .icon-sun { display: block; }
@@ -1032,7 +890,6 @@ html[data-theme="dark"] .theme-icon-btn .icon-moon { display: none; }
   transform: rotate(180deg);
 }
 
-/* Floating Liquid Glass Theme Popover */
 .theme-popover {
   position: absolute;
   top: calc(100% + 10px);
@@ -1205,7 +1062,6 @@ html[data-theme="dark"] .palette-dot {
   line-height: 1.2;
 }
 
-/* Status Pill */
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -1259,10 +1115,6 @@ html[data-theme="dark"] .palette-dot {
   75%  { transform: scale(1.85); opacity: 0; }
   100% { transform: scale(1.85); opacity: 0; }
 }
-
-/* ==========================================================================
-   Liquid Glass Buttons & Controls
-   ========================================================================== */
 
 .btn {
   display: inline-flex;
@@ -1325,13 +1177,6 @@ html[data-theme="dark"] .palette-dot {
   transform: translateY(-1px);
 }
 
-.btn-active {
-  background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.16), rgba(var(--river-rgb), 0.12));
-  border-color: var(--accent-border);
-  color: var(--accent);
-  font-weight: 650;
-}
-
 .btn-ghost {
   background: var(--glass-ghost-bg);
   color: var(--ink-secondary);
@@ -1376,19 +1221,19 @@ html[data-theme="dark"] .palette-dot {
   text-decoration: underline;
 }
 
-/* Sync Banner */
 .sync-banner {
-  margin-top: 10px;
+  flex-shrink: 0;
+  margin: 8px 12px 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 18px;
+  padding: 7px 14px;
   border-radius: var(--radius-md);
   background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.15), rgba(var(--river-rgb), 0.11));
   backdrop-filter: blur(18px);
   border: 1px solid var(--accent-border);
   color: var(--sync-banner-ink);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .spinner {
@@ -1404,10 +1249,6 @@ html[data-theme="dark"] .palette-dot {
   to { transform: rotate(360deg); }
 }
 
-/* ==========================================================================
-   Two-Pane Floating Glass Workspace
-   ========================================================================== */
-
 .workspace {
   flex: 1;
   min-height: 0;
@@ -1419,7 +1260,6 @@ html[data-theme="dark"] .palette-dot {
   align-items: stretch;
 }
 
-/* Sidebar */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -1430,7 +1270,8 @@ html[data-theme="dark"] .palette-dot {
 }
 
 .sidebar-head {
-  padding: 15px 15px 12px;
+  flex-shrink: 0;
+  padding: 12px 13px 10px;
   border-bottom: 1px solid var(--glass-line-subtle);
   background: var(--glass-head-tint);
 }
@@ -1642,7 +1483,8 @@ html[data-theme="dark"] .palette-dot {
 }
 
 .sidebar-foot {
-  padding: 11px 15px;
+  flex-shrink: 0;
+  padding: 9px 13px;
   border-top: 1px solid var(--glass-line-subtle);
   background: var(--glass-head-tint);
   font-size: 12px;
@@ -1656,13 +1498,14 @@ html[data-theme="dark"] .palette-dot {
   flex-wrap: wrap;
 }
 
-/* ==========================================================================
-   Main Content Pane & Smooth View Reveal
-   ========================================================================== */
-
 .detail-pane {
-  min-width: 0;
   width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .view-stage {
@@ -1686,22 +1529,6 @@ html[data-theme="dark"] .palette-dot {
   border-radius: var(--radius-lg);
   text-align: center;
   color: var(--ink-secondary);
-}
-
-.detail-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-  padding: 16px 20px;
-  border-radius: var(--radius-lg);
-  background: var(--glass-bg);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid var(--glass-rim);
-  box-shadow: var(--glass-shadow);
 }
 
 .detail-title-line {
@@ -1756,10 +1583,6 @@ html[data-theme="dark"] .palette-dot {
   gap: 6px;
   flex-wrap: wrap;
 }
-
-/* ==========================================================================
-   Hero Valuation Glass Lens (4-Column Architectural Strip)
-   ========================================================================== */
 
 .valuation-strip {
   display: grid;
@@ -1853,10 +1676,6 @@ html[data-theme="dark"] .palette-dot {
 .delta-up { color: var(--accent); }
 .delta-down { color: var(--warn); }
 
-/* ==========================================================================
-   Panels & Signature Liquid Yield Ruler
-   ========================================================================== */
-
 .panel {
   border-radius: var(--radius-lg);
   padding: 18px 20px;
@@ -1898,11 +1717,6 @@ html[data-theme="dark"] .palette-dot {
 .panel-note {
   font-size: 12.5px;
   color: var(--ink-secondary);
-}
-
-/* Yield Benchmark Ruler — Liquid Glass Tube */
-.ruler-panel {
-  padding: 18px 20px 18px;
 }
 
 .ruler-legend {
@@ -2073,7 +1887,6 @@ html[data-theme="dark"] .palette-dot {
   white-space: nowrap;
 }
 
-/* Net Cost Assumption Bar */
 .net-params-bar {
   display: flex;
   align-items: center;
@@ -2125,10 +1938,6 @@ html[data-theme="dark"] .palette-dot {
   color: var(--ink-muted);
 }
 
-/* ==========================================================================
-   Liquid Segmented Controls (with Spring-Sliding Glass Glider)
-   ========================================================================== */
-
 .segmented {
   position: relative;
   display: inline-flex;
@@ -2177,7 +1986,6 @@ html[data-theme="dark"] .palette-dot {
   font-weight: 650;
 }
 
-/* Tabs */
 .tabs {
   display: flex;
   gap: 20px;
@@ -2225,10 +2033,6 @@ html[data-theme="dark"] .palette-dot {
   color: var(--ink-secondary);
   cursor: pointer;
 }
-
-/* ==========================================================================
-   5-District Liquid Comparison Bars
-   ========================================================================== */
 
 .district-bars-box {
   display: flex;
@@ -2315,10 +2119,6 @@ html[data-theme="dark"] .palette-dot {
   line-height: 1.38;
 }
 
-/* ==========================================================================
-   Charts & Frosted Floating Tooltips
-   ========================================================================== */
-
 .chart-box {
   position: relative;
   min-height: 220px;
@@ -2368,10 +2168,6 @@ html[data-theme="dark"] .palette-dot {
 .scatter-dot:hover {
   fill-opacity: 1;
 }
-
-/* ==========================================================================
-   Glass Data Tables
-   ========================================================================== */
 
 .glass-table-wrap {
   overflow-x: auto;
@@ -2484,7 +2280,6 @@ html[data-theme="dark"] .palette-dot {
   color: var(--ink-secondary);
 }
 
-/* Benchmark grid */
 .benchmark-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -2511,20 +2306,20 @@ html[data-theme="dark"] .palette-dot {
   color: var(--ink);
 }
 
-/* ==========================================================================
-   Liquid Frosted Modals & Toast
-   ========================================================================== */
-
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--chrome-h, 46px);
+  left: 0;
+  right: 0;
+  bottom: 0;
   background: var(--backdrop-scrim);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 16px 20px;
+  overflow: hidden;
   z-index: 60;
   animation: backdropIn 0.22s ease both;
 }
@@ -2536,8 +2331,9 @@ html[data-theme="dark"] .palette-dot {
 
 .modal {
   width: 100%;
-  max-width: 580px;
-  max-height: calc(100vh - 36px);
+  max-width: min(580px, 100%);
+  max-height: calc(100vh - var(--chrome-h, 46px) - 32px);
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2565,7 +2361,19 @@ html[data-theme="dark"] .palette-dot {
 }
 
 .modal-lg {
-  max-width: 750px;
+  max-width: min(760px, 100%);
+}
+
+#sourceModal .modal {
+  max-width: min(880px, 100%);
+}
+
+#sourceModal .source-section {
+  flex-shrink: 0;
+}
+
+#sourceModal .probe-table-wrap {
+  max-height: min(260px, 36vh);
 }
 
 .modal-head {
@@ -2605,10 +2413,33 @@ html[data-theme="dark"] .palette-dot {
 
 .modal-body {
   padding: 18px 22px;
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+@media (max-height: 820px) {
+  .modal-backdrop {
+    padding: 10px 16px;
+  }
+  .modal {
+    max-height: calc(100vh - var(--chrome-h, 46px) - 20px);
+  }
+  .modal-head {
+    padding: 12px 18px;
+  }
+  .modal-body {
+    padding: 14px 18px;
+  }
+  #sourceModal .source-section {
+    gap: 8px;
+  }
+  #sourceModal .source-section:not(:last-child) {
+    margin-bottom: 12px;
+  }
 }
 
 .form-row-3 {
@@ -2740,10 +2571,9 @@ html[data-theme="dark"] .palette-dot {
   padding-top: 8px;
 }
 
-.modal-foot-btns { display: flex; gap: 8px; }
+.modal-foot-btns { display: flex; gap: 8px; margin-left: auto; }
 .form-error { color: var(--warn); font-size: 12.5px; }
 
-/* Schedule Modal */
 .schedule-status-box {
   padding: 13px 15px;
   border-radius: 12px;
@@ -2784,7 +2614,6 @@ html[data-theme="dark"] .palette-dot {
   white-space: pre;
 }
 
-/* Desktop Mode Modal: Shortcuts & Keycap Reference */
 .shortcut-rows {
   display: flex;
   flex-direction: column;
@@ -2850,7 +2679,6 @@ html[data-theme="dark"] .palette-dot {
   box-shadow: 0 1px 0 var(--glass-line);
 }
 
-/* Floating Glass Toast */
 .glass-toast {
   position: fixed;
   right: 24px;
@@ -2879,7 +2707,6 @@ html[data-theme="dark"] .palette-dot {
   font-size: 13px;
 }
 
-/* Accessibility & Reduced Motion */
 :focus-visible {
   outline: none;
   box-shadow: 0 0 0 2.5px rgba(var(--accent-rgb), 0.36);
@@ -2896,14 +2723,6 @@ html[data-theme="dark"] .palette-dot {
   * {
     transition-duration: 0.01ms !important;
   }
-}
-
-/* ==========================================================================
-   Unified Single-Row Chrome Bar & Zero-Outer-Scroll Desktop Shell
-   ========================================================================== */
-
-:root {
-  --chrome-h: 46px;
 }
 
 .tauri-only {
@@ -3006,7 +2825,6 @@ html.is-tauri .chrome-bar {
   margin: 0 2px 0 4px;
 }
 
-/* Primary Workspace Navigation Tabs in Unified Chrome */
 .primary-nav {
   display: inline-flex;
   align-items: center;
@@ -3132,7 +2950,6 @@ html.is-tauri .chrome-bar {
   color: var(--accent);
 }
 
-/* Overflow App Menu Dropdown */
 .dtb-menu-group {
   position: relative;
   display: inline-flex;
@@ -3256,7 +3073,6 @@ html[data-theme="dark"] .dtb-item-danger:hover:not(:disabled) {
   background: var(--glass-line-subtle);
 }
 
-/* Native Window Controls */
 .dtb-controls {
   align-items: stretch;
   height: 100%;
@@ -3320,29 +3136,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
 .dtb-close-btn:active {
   background: #c50f1f;
   color: #ffffff;
-}
-
-/* Compact Sync Banner inside App Shell */
-.sync-banner {
-  flex-shrink: 0;
-  margin: 8px 12px 0;
-  padding: 7px 14px;
-  font-size: 12.5px;
-}
-
-/* Modal Backdrop stays below the 46px Chrome Bar so window remains draggable */
-.modal-backdrop {
-  top: var(--chrome-h);
-}
-
-/* Right Main Pane: Fixed Subhead + Independently Scrollable Body */
-.detail-pane {
-  height: 100%;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 .pane-view {
@@ -3417,18 +3210,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   gap: 12px;
 }
 
-/* Fixed Sidebar Footer (Never Clipped) */
-.sidebar-head {
-  flex-shrink: 0;
-  padding: 12px 13px 10px;
-}
-
-.sidebar-foot {
-  flex-shrink: 0;
-  padding: 9px 13px;
-}
-
-/* Homepage Macro Trend & Distribution Components */
 .panel-title-row {
   display: flex;
   align-items: center;
@@ -3727,7 +3508,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   color: var(--river);
 }
 
-/* Net Yield Waterfall Breakdown inside Detail Sub-Tab 2 */
 .net-waterfall-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3776,24 +3556,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   }
 }
 
-@media (max-width: 920px) {
-  .valuation-strip {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .metric-cell {
-    border-bottom: 1px solid var(--glass-line-subtle);
-  }
-  .form-row-3,
-  .form-grid {
-    grid-template-columns: 1fr;
-  }
-  .theme-popover {
-    right: -40px;
-    width: 310px;
-  }
-}
-
-/* Modal Expansion & Batch Import Styles */
 .modal-head-left {
   display: flex;
   align-items: center;
@@ -3901,7 +3663,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-radius: 7px;
 }
 
-/* 12-Month Official Monthly Price History Legend & Change Pills */
 .mhist-legend {
   display: flex;
   flex-wrap: wrap;
@@ -3979,10 +3740,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   color: var(--warn);
 }
 
-/* ==========================================================================
-   Multi-Source Switcher, Badges & Live Probe Diagnostics
-   ========================================================================== */
-
 .form-row-4-search {
   display: grid;
   grid-template-columns: 112px 126px minmax(0, 1fr) auto;
@@ -4015,7 +3772,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-color: rgba(225, 29, 72, 0.26);
 }
 
-[data-theme="dark"] .source-badge.src-xingfuli {
+html[data-theme="dark"] .source-badge.src-xingfuli {
   color: #fb7185;
 }
 
@@ -4031,7 +3788,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-color: rgba(245, 158, 11, 0.28);
 }
 
-[data-theme="dark"] .source-badge.src-5i5j {
+html[data-theme="dark"] .source-badge.src-5i5j {
   color: #fbbf24;
 }
 
@@ -4041,7 +3798,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-color: rgba(37, 99, 235, 0.26);
 }
 
-[data-theme="dark"] .source-badge.src-beike {
+html[data-theme="dark"] .source-badge.src-beike {
   color: #60a5fa;
 }
 
@@ -4051,7 +3808,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-color: rgba(16, 185, 129, 0.26);
 }
 
-[data-theme="dark"] .source-badge.src-anjuke {
+html[data-theme="dark"] .source-badge.src-anjuke {
   color: #34d399;
 }
 
@@ -4061,7 +3818,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border-color: rgba(234, 88, 12, 0.28);
 }
 
-[data-theme="dark"] .source-badge.src-wuba {
+html[data-theme="dark"] .source-badge.src-wuba {
   color: #fb923c;
 }
 
@@ -4335,9 +4092,21 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
 }
 
 @media (max-width: 920px) {
+  .valuation-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .metric-cell {
+    border-bottom: 1px solid var(--glass-line-subtle);
+  }
+  .form-row-3,
+  .form-grid,
   .form-row-4-search,
   .probe-controls {
     grid-template-columns: 1fr;
+  }
+  .theme-popover {
+    right: -40px;
+    width: 310px;
   }
   .source-strategy-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4348,7 +4117,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   }
 }
 
-/* Real-Time Source Telemetry, Live Platform Lanes & Attempt Trace */
 .sync-platform-pills {
   display: inline-flex;
   align-items: center;
@@ -4508,7 +4276,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   font-size: 11.5px;
 }
 
-/* Cookie Configuration Panel & Inline Source Chips */
 .cookie-chip {
   display: inline-flex;
   align-items: center;
@@ -4571,6 +4338,26 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   color: var(--ink-secondary);
 }
 
+.cookie-guide {
+  color: var(--ink-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.cookie-guide h4 {
+  margin: 0 0 4px;
+  color: var(--ink);
+}
+
+.cookie-guide ol {
+  margin: 0;
+  padding-inline-start: 1.65em;
+}
+
+.cookie-guide li + li {
+  margin-top: 4px;
+}
+
 .cookie-textarea {
   width: 100%;
   resize: vertical;
@@ -4584,7 +4371,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.45;
-  box-sizing: border-box;
 }
 
 .cookie-textarea:focus {
@@ -4630,10 +4416,6 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   color: var(--warn);
 }
 
-/* ==========================================================================
-   Settings Entry, Update Indicator & Dedicated Settings View (Service Console Style)
-   ========================================================================== */
-
 .btn-settings-entry {
   position: relative;
 }
@@ -4652,7 +4434,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   height: 7px;
   border-radius: 999px;
   background: var(--warn);
-  box-shadow: 0 0 0 2px var(--glass-bar-bg, var(--bg-canvas));
+  box-shadow: 0 0 0 2px var(--bg-canvas);
 }
 
 .foot-update-dot {
@@ -4842,11 +4624,7 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
 }
 
 .upd-spin-icon.is-spinning {
-  animation: hvSpin 0.85s linear infinite;
-}
-
-@keyframes hvSpin {
-  to { transform: rotate(360deg); }
+  animation: spin 0.85s linear infinite;
 }
 
 .settings-radio-group {

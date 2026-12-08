@@ -2,7 +2,7 @@ use crate::config::{now_iso, AppPaths};
 use anyhow::{anyhow, Result};
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, USER_AGENT};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -14,26 +14,36 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const GITHUB_OWNER: &str = "yzbf-lin";
-pub const GITHUB_REPO: &str = "home-yield-monitor";
-pub const RELEASES_API_URL: &str =
+const GITHUB_OWNER: &str = "yzbf-lin";
+const GITHUB_REPO: &str = "home-yield-monitor";
+const RELEASES_API_URL: &str =
     "https://api.github.com/repos/yzbf-lin/home-yield-monitor/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/yzbf-lin/home-yield-monitor/releases";
+const RELEASES_PAGE_URL: &str = "https://github.com/yzbf-lin/home-yield-monitor/releases";
 const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/yzbf-lin/home-yield-monitor/releases/";
 const TRUSTED_DOWNLOAD_PREFIX: &str =
     "https://github.com/yzbf-lin/home-yield-monitor/releases/download/";
 
 const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(target_os = "windows")]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReleaseAssetInfo {
-    pub name: String,
-    pub url: String,
-    pub size: u64,
-    pub sha256: Option<String>,
-    /// "portable_exe" | "nsis_installer" | "macos_app_tar" | "manual"
-    pub install_kind: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallKind {
+    PortableExe,
+    NsisInstaller,
+    Manual,
+}
+
+#[derive(Debug, Clone)]
+struct ReleaseAssetInfo {
+    name: String,
+    url: String,
+    size: u64,
+    sha256: Option<String>,
+    install_kind: InstallKind,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,9 +69,9 @@ pub struct UpdateStatus {
     pub restart_required: bool,
     pub app_info: Value,
     #[serde(skip)]
-    pub asset: Option<ReleaseAssetInfo>,
+    asset: Option<ReleaseAssetInfo>,
     #[serde(skip)]
-    pub package_path: Option<PathBuf>,
+    package_path: Option<PathBuf>,
 }
 
 pub struct UpdateManager {
@@ -74,7 +84,7 @@ pub struct UpdateManager {
 }
 
 impl UpdateManager {
-    pub fn new(paths: AppPaths) -> Arc<Self> {
+    pub(crate) fn new(paths: AppPaths) -> Arc<Self> {
         Self::with_api_url(paths, RELEASES_API_URL.to_string(), false)
     }
 
@@ -134,17 +144,32 @@ impl UpdateManager {
         })
     }
 
+    fn read_status(&self) -> std::sync::RwLockReadGuard<'_, UpdateStatus> {
+        self.status.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write_status(&self) -> std::sync::RwLockWriteGuard<'_, UpdateStatus> {
+        self.status.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn acquire_operation_lock(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        match self.operation_lock.try_lock() {
+            Ok(g) => Ok(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                Err(anyhow!("已有更新任务正在进行，请稍候"))
+            }
+        }
+    }
+
     pub fn status(&self) -> UpdateStatus {
-        self.status.read().unwrap().clone()
+        self.read_status().clone()
     }
 
     pub fn check(&self) -> Result<UpdateStatus> {
-        let _guard = self
-            .operation_lock
-            .try_lock()
-            .map_err(|_| anyhow!("已有更新任务正在进行，请稍候"))?;
+        let _guard = self.acquire_operation_lock()?;
         {
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             st.state = "checking".to_string();
             st.error = None;
         }
@@ -153,7 +178,7 @@ impl UpdateManager {
         match res {
             Ok(st) => Ok(st),
             Err(err) => {
-                let mut st = self.status.write().unwrap();
+                let mut st = self.write_status();
                 st.state = "error".to_string();
                 st.error = Some(err.to_string());
                 st.checked_at = Some(now_iso());
@@ -176,7 +201,7 @@ impl UpdateManager {
 
         let code = resp.status().as_u16();
         if code == 404 {
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             st.state = "up_to_date".to_string();
             st.latest_version = Some(st.current_version.clone());
             st.release_url = Some(RELEASES_PAGE_URL.to_string());
@@ -250,10 +275,9 @@ impl UpdateManager {
         let platform = detect_platform();
         let chosen = select_platform_asset(&assets, &platform, self.allow_untrusted_for_test);
 
-        // Fetch SHA256SUMS.txt if published alongside the release assets
         let sha_map = self.fetch_sha256sums(&assets);
 
-        let mut st = self.status.write().unwrap();
+        let mut st = self.write_status();
         st.latest_version = Some(latest_ver.clone());
         st.release_url = Some(release_url);
         st.published_at = published_at;
@@ -300,7 +324,7 @@ impl UpdateManager {
         st.total_bytes = if asset.size > 0 { Some(asset.size) } else { None };
         st.download_progress = Some(0.0);
 
-        match check_auto_install_eligibility(&asset.install_kind) {
+        match check_auto_install_eligibility(asset.install_kind) {
             Ok(()) => {
                 st.state = "available".to_string();
                 st.can_install = true;
@@ -311,7 +335,7 @@ impl UpdateManager {
                 };
             }
             Err(reason_msg) => {
-                st.state = if asset.install_kind == "manual" {
+                st.state = if asset.install_kind == InstallKind::Manual {
                     "unsupported".to_string()
                 } else {
                     "available".to_string()
@@ -363,13 +387,10 @@ impl UpdateManager {
     }
 
     pub fn download(&self) -> Result<UpdateStatus> {
-        let _guard = self
-            .operation_lock
-            .try_lock()
-            .map_err(|_| anyhow!("已有更新任务正在进行，请稍候"))?;
+        let _guard = self.acquire_operation_lock()?;
 
         let (asset, version) = {
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             let asset = st
                 .asset
                 .clone()
@@ -391,7 +412,7 @@ impl UpdateManager {
         match res {
             Ok(st) => Ok(st),
             Err(err) => {
-                let mut st = self.status.write().unwrap();
+                let mut st = self.write_status();
                 st.state = "error".to_string();
                 st.error = Some(err.to_string());
                 Err(err)
@@ -438,12 +459,12 @@ impl UpdateManager {
         let total = resp
             .content_length()
             .filter(|&n| n > 0)
-            .or_else(|| if asset.size > 0 { Some(asset.size) } else { None });
+            .or((asset.size > 0).then_some(asset.size));
         if let Some(t) = total {
             if t > MAX_PACKAGE_BYTES {
                 return Err(anyhow!("更新包响应体积超出安全上限"));
             }
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             st.total_bytes = Some(t);
         }
 
@@ -472,7 +493,7 @@ impl UpdateManager {
             file.write_all(&buf[..n])?;
 
             let pct = total.map(|t| ((downloaded as f64 / t as f64) * 100.0).min(100.0));
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             st.downloaded_bytes = downloaded;
             st.download_progress = pct;
         }
@@ -508,7 +529,7 @@ impl UpdateManager {
         }
         fs::rename(&part_path, &final_path)?;
 
-        let mut st = self.status.write().unwrap();
+        let mut st = self.write_status();
         st.state = "downloaded".to_string();
         st.downloaded = true;
         st.downloaded_bytes = downloaded;
@@ -524,14 +545,11 @@ impl UpdateManager {
         Ok(st.clone())
     }
 
-    pub fn install(&self) -> Result<UpdateStatus> {
-        let _guard = self
-            .operation_lock
-            .try_lock()
-            .map_err(|_| anyhow!("已有更新任务正在进行，请稍候"))?;
+    pub(crate) fn install(&self) -> Result<UpdateStatus> {
+        let _guard = self.acquire_operation_lock()?;
 
         let (package_path, asset, version) = {
-            let mut st = self.status.write().unwrap();
+            let mut st = self.write_status();
             let pkg = st
                 .package_path
                 .clone()
@@ -545,7 +563,7 @@ impl UpdateManager {
                 .latest_version
                 .clone()
                 .ok_or_else(|| anyhow!("更新版本号缺失"))?;
-            check_auto_install_eligibility(&asset.install_kind).map_err(|m| anyhow!("{m}"))?;
+            check_auto_install_eligibility(asset.install_kind).map_err(|m| anyhow!("{m}"))?;
             st.state = "installing".to_string();
             st.error = None;
             (pkg, asset, ver)
@@ -555,7 +573,7 @@ impl UpdateManager {
         match res {
             Ok(st) => Ok(st),
             Err(err) => {
-                let mut st = self.status.write().unwrap();
+                let mut st = self.write_status();
                 st.state = "error".to_string();
                 st.error = Some(err.to_string());
                 Err(err)
@@ -569,7 +587,6 @@ impl UpdateManager {
         asset: &ReleaseAssetInfo,
         version: &str,
     ) -> Result<UpdateStatus> {
-        // Re-verify SHA-256 right before applying update (defense-in-depth)
         if let Some(ref expected) = asset.sha256 {
             let actual = sha256_file(package_path)?;
             if actual != *expected {
@@ -579,10 +596,10 @@ impl UpdateManager {
 
         #[cfg(target_os = "windows")]
         {
-            if asset.install_kind == "nsis_installer" {
+            if asset.install_kind == InstallKind::NsisInstaller {
                 use std::os::windows::process::CommandExt;
                 Command::new(package_path)
-                    .creation_flags(0x0000_0008) // DETACHED_PROCESS
+                    .creation_flags(DETACHED_PROCESS)
                     .spawn()
                     .map_err(|e| anyhow!("启动安装程序失败：{e}"))?;
             } else {
@@ -592,24 +609,24 @@ impl UpdateManager {
                     .ok_or_else(|| anyhow!("更新目录无效"))?;
                 launch_windows_self_replace_helper(package_path, &target_exe, work_dir)?;
             }
+
+            let mut st = self.write_status();
+            st.state = "restarting".to_string();
+            st.restart_required = true;
+            st.can_install = false;
+            st.reason = Some(format!(
+                "正在应用 v{version} 更新并重启应用，本地数据库与配置完整保留…"
+            ));
+            Ok(st.clone())
         }
 
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (package_path, version);
-            return Err(anyhow!(
+            let _ = (self, package_path, version);
+            Err(anyhow!(
                 "当前操作系统请通过 Release 页面手动完成更新安装"
-            ));
+            ))
         }
-
-        let mut st = self.status.write().unwrap();
-        st.state = "restarting".to_string();
-        st.restart_required = true;
-        st.can_install = false;
-        st.reason = Some(format!(
-            "正在应用 v{version} 更新并重启应用，本地数据库与配置完整保留…"
-        ));
-        Ok(st.clone())
     }
 }
 
@@ -644,7 +661,7 @@ fn launch_windows_self_replace_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000 | 0x0000_0008); // CREATE_NO_WINDOW | DETACHED_PROCESS
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
 
     let mut child = cmd
         .spawn()
@@ -666,10 +683,6 @@ fn launch_windows_self_replace_helper(
     }
 }
 
-/// Executed by the detached helper process (`home-viewer-updater.exe --apply-update ...`).
-/// Safely waits for the parent process to release the executable handle, backs up the old
-/// binary, swaps in the SHA-256 verified replacement (with automatic rollback on failure),
-/// and relaunches the updated desktop application.
 pub fn run_apply_update_helper(
     parent_pid: u32,
     source_exe: &Path,
@@ -704,7 +717,6 @@ pub fn run_apply_update_helper(
     let backup_exe = target_exe.with_extension("exe.bak");
     let _ = fs::remove_file(&backup_exe);
 
-    // Retry renaming target -> target.bak until the exiting desktop app releases its file lock
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut moved_old = false;
     loop {
@@ -748,7 +760,7 @@ pub fn run_apply_update_helper(
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
+            cmd.creation_flags(DETACHED_PROCESS);
         }
         match cmd.spawn() {
             Ok(_) => write_log("relaunched updated application"),
@@ -820,7 +832,7 @@ fn select_platform_asset(
     platform: &str,
     allow_untrusted: bool,
 ) -> Option<ReleaseAssetInfo> {
-    let find_matching = |pred: &dyn Fn(&str) -> bool, kind: &str| -> Option<ReleaseAssetInfo> {
+    let find_matching = |pred: &dyn Fn(&str) -> bool, kind: InstallKind| -> Option<ReleaseAssetInfo> {
         for a in assets {
             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let url = a
@@ -841,7 +853,7 @@ fn select_platform_asset(
                     url: url.to_string(),
                     size,
                     sha256: None,
-                    install_kind: kind.to_string(),
+                    install_kind: kind,
                 });
             }
         }
@@ -851,20 +863,27 @@ fn select_platform_asset(
     match platform {
         "windows-x64" => find_matching(
             &|n| n.ends_with("windows-x64-portable.exe"),
-            "portable_exe",
+            InstallKind::PortableExe,
         )
-        .or_else(|| find_matching(&|n| n.ends_with("windows-x64-setup.exe"), "nsis_installer"))
-        .or_else(|| find_matching(&|n| n.ends_with("windows-x64.msi"), "manual")),
-        "macos-arm64" => find_matching(&|n| n.ends_with("macos-arm64.app.tar.gz"), "manual")
-            .or_else(|| find_matching(&|n| n.ends_with("macos-arm64.dmg"), "manual")),
-        "macos-x64" => find_matching(&|n| n.ends_with("macos-x64.app.tar.gz"), "manual")
-            .or_else(|| find_matching(&|n| n.ends_with("macos-x64.dmg"), "manual")),
+        .or_else(|| {
+            find_matching(
+                &|n| n.ends_with("windows-x64-setup.exe"),
+                InstallKind::NsisInstaller,
+            )
+        })
+        .or_else(|| find_matching(&|n| n.ends_with("windows-x64.msi"), InstallKind::Manual)),
+        "macos-arm64" => {
+            find_matching(&|n| n.ends_with("macos-arm64.app.tar.gz"), InstallKind::Manual)
+                .or_else(|| find_matching(&|n| n.ends_with("macos-arm64.dmg"), InstallKind::Manual))
+        }
+        "macos-x64" => find_matching(&|n| n.ends_with("macos-x64.app.tar.gz"), InstallKind::Manual)
+            .or_else(|| find_matching(&|n| n.ends_with("macos-x64.dmg"), InstallKind::Manual)),
         _ => None,
     }
 }
 
-fn check_auto_install_eligibility(install_kind: &str) -> std::result::Result<(), String> {
-    if install_kind == "manual" {
+fn check_auto_install_eligibility(install_kind: InstallKind) -> std::result::Result<(), String> {
+    if install_kind == InstallKind::Manual {
         return Err("当前平台请前往 GitHub Release 页面下载新版安装包手动覆盖。".to_string());
     }
     if cfg!(debug_assertions) {
@@ -872,7 +891,10 @@ fn check_auto_install_eligibility(install_kind: &str) -> std::result::Result<(),
     }
     #[cfg(target_os = "windows")]
     {
-        if matches!(install_kind, "portable_exe" | "nsis_installer") {
+        if matches!(
+            install_kind,
+            InstallKind::PortableExe | InstallKind::NsisInstaller
+        ) {
             return Ok(());
         }
     }

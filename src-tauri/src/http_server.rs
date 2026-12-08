@@ -4,26 +4,26 @@ use crate::scheduler::{
     get_windows_task_status, install_windows_task, read_recent_logs, trigger_windows_task_now,
     uninstall_windows_task,
 };
-use crate::service::{AddCommunityInput, BatchAddItem, HomeViewerService, SyncCoordinator};
-use crate::shortcuts::{
-    get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
+use crate::service::{
+    parse_batch_add_items, AddCommunityInput, HomeViewerService, SyncCoordinator,
 };
+use crate::shortcuts::{get_desktop_status, manage_desktop_shortcut_action};
 use crate::update::UpdateManager;
 use anyhow::Result;
-use once_cell::sync::Lazy;
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
-static RE_HIST: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^/api/communities/(\d+)/history$").unwrap());
-static RE_LISTINGS: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^/api/communities/(\d+)/listings$").unwrap());
-static RE_COMM_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/api/communities/(\d+)$").unwrap());
+static RE_HIST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)/history$").unwrap());
+static RE_LISTINGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)/listings$").unwrap());
+static RE_COMM_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)$").unwrap());
 
 fn parse_query(raw_url: &str) -> (&str, HashMap<String, String>) {
     let mut map = HashMap::new();
@@ -119,6 +119,7 @@ pub fn run_http_server(
     let bind_host = host.unwrap_or(DEFAULT_HOST).to_string();
     let bind_port = port.unwrap_or(DEFAULT_PORT);
     service.ensure_default_watchlist()?;
+    let _ = service.recover_stale_sync_runs(crate::db::SyncRecoveryPolicy::InterruptInteractiveAndStale);
     let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
     let updater = UpdateManager::new(service.paths.clone());
 
@@ -156,37 +157,6 @@ pub fn run_http_server(
         });
     }
     Ok(())
-}
-
-fn parse_opt_f64_val(v: Option<&Value>) -> Option<f64> {
-    match v {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-fn parse_str_vec_val(v: Option<&Value>) -> Option<Vec<String>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect(),
-    )
-}
-
-fn parse_int_vec_val(v: Option<&Value>) -> Option<Vec<i32>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| {
-                x.as_i64()
-                    .map(|n| n as i32)
-                    .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
-            })
-            .collect(),
-    )
 }
 
 fn handle_request(
@@ -356,30 +326,7 @@ fn handle_request(
                 Err(e) => return json_response(400, &json!({"error": e})),
             };
             if path == "/api/communities" {
-                let input = AddCommunityInput {
-                    city: body.get("city").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    display_name: body.get("display_name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    district: body.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    search_keyword: body.get("search_keyword").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    fang_newcode: body.get("fang_newcode").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    source_preference: body.get("source_preference").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    match_keywords: parse_str_vec_val(body.get("match_keywords")),
-                    exclude_keywords: parse_str_vec_val(body.get("exclude_keywords")),
-                    property_segment: body.get("property_segment").and_then(|v| v.as_str()).unwrap_or("all").to_string(),
-                    min_area: parse_opt_f64_val(body.get("min_area")),
-                    max_area: parse_opt_f64_val(body.get("max_area")),
-                    room_counts: parse_int_vec_val(body.get("room_counts")),
-                    title_include_keywords: parse_str_vec_val(body.get("title_include_keywords")),
-                    title_exclude_keywords: parse_str_vec_val(body.get("title_exclude_keywords")),
-                    dedup_similar: body.get("dedup_similar").and_then(|v| v.as_bool()).unwrap_or(true),
-                    sale_discount_pct: parse_opt_f64_val(body.get("sale_discount_pct")),
-                    vacancy_months: parse_opt_f64_val(body.get("vacancy_months")),
-                    annual_holding_cost_sqm: parse_opt_f64_val(body.get("annual_holding_cost_sqm")),
-                    tx_cost_pct: parse_opt_f64_val(body.get("tx_cost_pct")),
-                    notes: body.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    auto_discover: body.get("auto_discover").and_then(|v| v.as_bool()).unwrap_or(true),
-                    sync_now: false,
-                };
+                let input = AddCommunityInput::from_json(&body);
                 let want_sync = body.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
                 return match service.add_community(input) {
                     Ok(mut res) => {
@@ -404,26 +351,7 @@ fn handle_request(
                     .and_then(|v| v.as_str())
                     .unwrap_or("all");
                 let want_sync = body.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
-                let raw_items = body
-                    .get("items")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let mut items: Vec<BatchAddItem> = Vec::new();
-                for it in raw_items {
-                    if let Ok(parsed) = serde_json::from_value::<BatchAddItem>(it.clone()) {
-                        items.push(parsed);
-                    } else if let Some(s) = it.as_str() {
-                        items.push(BatchAddItem {
-                            display_name: s.to_string(),
-                            district: String::new(),
-                            search_keyword: String::new(),
-                            fang_newcode: String::new(),
-                            property_segment: String::new(),
-                            notes: String::new(),
-                        });
-                    }
-                }
+                let items = parse_batch_add_items(&body);
                 return match service.batch_add_communities(city, default_district, items, default_segment) {
                     Ok(mut res) => {
                         if want_sync {
@@ -550,23 +478,10 @@ fn handle_request(
                 };
             }
             if path == "/api/desktop/shortcut" {
-                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("install");
-                let res = match action {
-                    "install" => install_desktop_shortcuts(
-                        paths,
-                        body.get("workspace").and_then(|v| v.as_bool()).unwrap_or(true),
-                        body.get("start_menu").and_then(|v| v.as_bool()).unwrap_or(false),
-                        body.get("desktop").and_then(|v| v.as_bool()).unwrap_or(false),
-                    ),
-                    "uninstall" => uninstall_desktop_shortcuts(
-                        paths,
-                        body.get("workspace").and_then(|v| v.as_bool()).unwrap_or(false),
-                        body.get("start_menu").and_then(|v| v.as_bool()).unwrap_or(true),
-                        body.get("desktop").and_then(|v| v.as_bool()).unwrap_or(true),
-                    ),
-                    other => return json_response(400, &json!({"error": format!("不支持的动作: {other}")})),
+                return match manage_desktop_shortcut_action(paths, &body) {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
                 };
-                return json_response(200, &res);
             }
             if path == "/api/schedule" {
                 let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("install");
@@ -590,30 +505,16 @@ fn handle_request(
             };
             let cid: i64 = caps[1].parse().unwrap_or(0);
             let body = match read_json_body(req) {
-                Ok(Value::Object(m)) => m,
-                Ok(_) => Map::new(),
+                Ok(b) => b,
                 Err(e) => return json_response(400, &json!({"error": e})),
             };
-            let need_recalc = [
-                "sale_discount_pct",
-                "vacancy_months",
-                "annual_holding_cost_sqm",
-                "tx_cost_pct",
-            ]
-            .iter()
-            .any(|k| body.contains_key(*k));
-
-            match service.db.update_community(cid, &body) {
-                Ok(Some(updated)) => {
-                    let recalc = if need_recalc {
-                        service.recalculate_net_yield_history(cid).unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    json_response(200, &json!({"community": updated, "recalculated_snapshots": recalc}))
+            match service.update_community_and_recalc(cid, &body) {
+                Ok(res) => json_response(200, &res),
+                Err(e) => {
+                    let msg = e.to_string();
+                    let status = if msg == "小区不存在" { 404 } else { 400 };
+                    json_response(status, &json!({"error": msg}))
                 }
-                Ok(None) => json_response(404, &json!({"error": "小区不存在"})),
-                Err(e) => json_response(400, &json!({"error": e.to_string()})),
             }
         }
         Method::Delete => {

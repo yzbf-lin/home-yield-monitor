@@ -1,62 +1,24 @@
 use crate::analytics::round_digits;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::fang::percent_encode_utf8;
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::parse_util::{
+    abs_url, clean_text, elem_text, parse_float, percent_encode_utf8, pick_best_candidate, sel,
+    RE_AREA, RE_ROOMS, RE_YEAR,
+};
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+use scraper::Html;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_SIGNED_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"([+-]?\d+(?:\.\d+)?)").unwrap());
-static RE_917_ID: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"/(?:sell|chuzu|xiaoqu)/([0-9a-zA-Z_-]+)\.html").unwrap());
-static RE_ROOMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\d*厅?\d*卫?)").unwrap());
-static RE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:m²|㎡|平方米|平米|平)").unwrap());
-static RE_ORIENT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(南北|东西|[东西南北]{1,2})朝向").unwrap());
-static RE_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})年").unwrap());
-
-fn clean_text(text: &str) -> String {
-    RE_WS.replace_all(text, " ").trim().to_string()
-}
-
-fn elem_text(el: ElementRef<'_>, sep: &str) -> String {
-    let joined: String = el.text().collect::<Vec<_>>().join(sep);
-    clean_text(&joined)
-}
-
-fn parse_float(text: &str) -> Option<f64> {
-    RE_FLOAT
-        .captures(text)
-        .and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn sel(s: &str) -> Selector {
-    Selector::parse(s).unwrap()
-}
-
-fn abs_917_url(href: &str, host: &str) -> String {
-    if href.is_empty() {
-        return String::new();
-    }
-    if href.starts_with("http://") || href.starts_with("https://") {
-        return href.to_string();
-    }
-    if href.starts_with("//") {
-        return format!("https:{href}");
-    }
-    if href.starts_with('/') {
-        return format!("https://{host}{href}");
-    }
-    format!("https://{host}/{href}")
-}
+static RE_SIGNED_FLOAT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([+-]?\d+(?:\.\d+)?)").unwrap());
+static RE_917_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(?:sell|chuzu|xiaoqu)/([0-9a-zA-Z_-]+)\.html").unwrap());
+static RE_ORIENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(南北|东西|[东西南北]{1,2})朝向").unwrap());
 
 fn slice_before_recommendations(html: &str) -> Option<&str> {
     if html.contains("没有符合条件的结果") || html.contains("抱歉，没有找到") {
@@ -75,28 +37,22 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
     };
 
     let doc = Html::parse_document(main_html);
-    let card_sel = sel("div.list.rel");
-    let title_a_sel = sel("p.title a[href]");
-    let p_sel = sel("p");
-    let hlist_a_sel = sel("p.hlistP a");
-    let price_sel = sel("div.moreInfo span.price");
-    let danjia_sel = sel("div.moreInfo p.danjia");
-
+    let origin = format!("https://{host}");
     let now = now_iso();
     let mut records = Vec::new();
-    for card in doc.select(&card_sel) {
-        let Some(a) = card.select(&title_a_sel).next() else {
+    for card in doc.select(sel!("div.list.rel")) {
+        let Some(a) = card.select(sel!("p.title a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("");
         if !href.contains("/sell/") {
             continue;
         }
-        let abs_url = abs_917_url(href, host);
+        let url = abs_url(href, &origin);
         let lid = RE_917_ID
             .captures(href)
             .map(|c| format!("917_{}", &c[1]))
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
 
         let title = a
             .value()
@@ -120,7 +76,7 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
         let mut area_sqm: Option<f64> = None;
         let mut orientation = String::new();
 
-        for p in card.select(&p_sel) {
+        for p in card.select(sel!("p")) {
             let pt = elem_text(p, " ");
             if rooms.is_empty() {
                 if let Some(c) = RE_ROOMS.captures(&pt) {
@@ -145,7 +101,7 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
         }
 
         let mut community_label = String::new();
-        for ha in card.select(&hlist_a_sel) {
+        for ha in card.select(sel!("p.hlistP a")) {
             let h = ha.value().attr("href").unwrap_or("");
             if h.contains("/sell/x") || h.contains("/xiaoqu/") {
                 community_label = ha
@@ -160,17 +116,17 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
             }
         }
         if community_label.is_empty() {
-            if let Some(first_a) = card.select(&hlist_a_sel).next() {
+            if let Some(first_a) = card.select(sel!("p.hlistP a")).next() {
                 community_label = elem_text(first_a, "");
             }
         }
 
         let mut total_price_wan = card
-            .select(&price_sel)
+            .select(sel!("div.moreInfo span.price"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
         let mut unit_price_sqm = card
-            .select(&danjia_sel)
+            .select(sel!("div.moreInfo p.danjia"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
 
@@ -189,10 +145,6 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: "917fc_esf".to_string(),
             source_listing_id: lid,
@@ -201,15 +153,12 @@ pub fn parse_917_sell_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool)
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -223,27 +172,22 @@ pub fn parse_917_chuzu_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool
     };
 
     let doc = Html::parse_document(main_html);
-    let card_sel = sel("div.list.rel");
-    let title_a_sel = sel("p.title a[href]");
-    let p_sel = sel("p");
-    let hlist_a_sel = sel("p.hlistP a");
-    let price_sel = sel("div.moreInfo span.price");
-
+    let origin = format!("https://{host}");
     let now = now_iso();
     let mut records = Vec::new();
-    for card in doc.select(&card_sel) {
-        let Some(a) = card.select(&title_a_sel).next() else {
+    for card in doc.select(sel!("div.list.rel")) {
+        let Some(a) = card.select(sel!("p.title a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("");
         if !href.contains("/chuzu/") {
             continue;
         }
-        let abs_url = abs_917_url(href, host);
+        let url = abs_url(href, &origin);
         let lid = RE_917_ID
             .captures(href)
             .map(|c| format!("917_{}", &c[1]))
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
 
         let title = a
             .value()
@@ -257,7 +201,7 @@ pub fn parse_917_chuzu_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool
         let mut orientation = String::new();
         let mut is_non_residential = false;
 
-        for p in card.select(&p_sel) {
+        for p in card.select(sel!("p")) {
             let pt = elem_text(p, " ");
             if pt.contains("厂房") || pt.contains("仓库") || pt.contains("写字楼") || pt.contains("商铺") || pt.contains("车位") {
                 is_non_residential = true;
@@ -288,7 +232,7 @@ pub fn parse_917_chuzu_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool
         }
 
         let mut community_label = String::new();
-        for ha in card.select(&hlist_a_sel) {
+        for ha in card.select(sel!("p.hlistP a")) {
             let h = ha.value().attr("href").unwrap_or("");
             if h.contains("/chuzu/x") || h.contains("/xiaoqu/") {
                 community_label = ha
@@ -303,13 +247,13 @@ pub fn parse_917_chuzu_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool
             }
         }
         if community_label.is_empty() {
-            if let Some(first_a) = card.select(&hlist_a_sel).next() {
+            if let Some(first_a) = card.select(sel!("p.hlistP a")).next() {
                 community_label = elem_text(first_a, "");
             }
         }
 
         let monthly_rent = card
-            .select(&price_sel)
+            .select(sel!("div.moreInfo span.price"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
         let rent_per_sqm_month = match (monthly_rent, area_sqm) {
@@ -333,27 +277,21 @@ pub fn parse_917_chuzu_page(html: &str, host: &str) -> (Vec<ListingRecord>, bool
         };
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "917fc_zu".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
             orientation,
             rent_mode,
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -365,18 +303,11 @@ pub fn parse_917_xiaoqu_page(html: &str, host: &str) -> Vec<Value> {
         return Vec::new();
     };
     let doc = Html::parse_document(main_html);
-    let card_sel = sel("div.hList div.list.rel");
-    let name_a_sel = sel("div.title1 a[href]");
-    let sell_cnt_sel = sel("a[href*='/sell/x']");
-    let rent_cnt_sel = sel("a[href*='/chuzu/x']");
-    let danjia_sel = sel("div.xqInfoRight p.danjia");
-    let sellhb_sel = sel("div.xqInfoRight p.sellhb");
-    let addr_sel = sel("a.iconAdress");
-    let region_a_sel = sel("div.aHover a[href*='/xiaoqu/']");
+    let origin = format!("https://{host}");
 
     let mut out = Vec::new();
-    for card in doc.select(&card_sel) {
-        let Some(a) = card.select(&name_a_sel).next() else {
+    for card in doc.select(sel!("div.hList div.list.rel")) {
+        let Some(a) = card.select(sel!("div.title1 a[href]")).next() else {
             continue;
         };
         let name = a
@@ -388,28 +319,28 @@ pub fn parse_917_xiaoqu_page(html: &str, host: &str) -> Vec<Value> {
         if name.is_empty() {
             continue;
         }
-        let href = abs_917_url(a.value().attr("href").unwrap_or(""), host);
+        let href = abs_url(a.value().attr("href").unwrap_or(""), &origin);
         let xq_id = RE_917_ID
             .captures(&href)
             .map(|c| c[1].to_string())
             .unwrap_or_default();
 
         let esf_count = card
-            .select(&sell_cnt_sel)
+            .select(sel!("a[href*='/sell/x']"))
             .next()
             .and_then(|el| elem_text(el, "").parse::<usize>().ok())
             .unwrap_or(0);
         let rent_count = card
-            .select(&rent_cnt_sel)
+            .select(sel!("a[href*='/chuzu/x']"))
             .next()
             .and_then(|el| elem_text(el, "").parse::<usize>().ok())
             .unwrap_or(0);
 
         let benchmark_price = card
-            .select(&danjia_sel)
+            .select(sel!("div.xqInfoRight p.danjia"))
             .next()
             .and_then(|el| parse_float(&elem_text(el, "")));
-        let mom_pct = card.select(&sellhb_sel).next().and_then(|el| {
+        let mom_pct = card.select(sel!("div.xqInfoRight p.sellhb")).next().and_then(|el| {
             let txt = elem_text(el, "");
             if txt.contains("持平") {
                 return Some(0.0);
@@ -420,7 +351,7 @@ pub fn parse_917_xiaoqu_page(html: &str, host: &str) -> Vec<Value> {
         });
 
         let region_links: Vec<String> = card
-            .select(&region_a_sel)
+            .select(sel!("div.aHover a[href*='/xiaoqu/']"))
             .filter(|el| !el.value().classes().any(|c| c == "iconAdress"))
             .map(|el| elem_text(el, ""))
             .filter(|s| !s.is_empty())
@@ -434,7 +365,7 @@ pub fn parse_917_xiaoqu_page(html: &str, host: &str) -> Vec<Value> {
             .map(|c| c[1].to_string())
             .unwrap_or_default();
         let address = card
-            .select(&addr_sel)
+            .select(sel!("a.iconAdress"))
             .next()
             .map(|el| elem_text(el, ""))
             .unwrap_or_default();
@@ -464,7 +395,7 @@ pub fn parse_917_xiaoqu_page(html: &str, host: &str) -> Vec<Value> {
     out
 }
 
-pub struct Fc917Collector {
+pub(crate) struct Fc917Collector {
     http: Arc<PoliteHttpClient>,
     blocked: AtomicBool,
 }
@@ -556,12 +487,12 @@ impl Fc917Collector {
         let mut dedup = Vec::new();
         let mut pages_fetched = 0usize;
 
+        const WHOLE_UNIT_RENT_FILTER: &str = "f1";
         for page in 1..=2 {
-            // f1 = whole-unit rental (整租)
             let url = if page == 1 {
-                format!("https://{host}/chuzu/f1/?k={kw_q}")
+                format!("https://{host}/chuzu/{WHOLE_UNIT_RENT_FILTER}/?k={kw_q}")
             } else {
-                format!("https://{host}/chuzu/f1/pn{page}/?k={kw_q}")
+                format!("https://{host}/chuzu/{WHOLE_UNIT_RENT_FILTER}/pn{page}/?k={kw_q}")
             };
             match self.http.get(&url, false) {
                 Ok(resp) => {
@@ -625,41 +556,25 @@ impl Fc917Collector {
         keyword: &str,
     ) -> Result<Option<BenchmarkInfo>, HttpError> {
         let items = self.search_communities(fc917_code, keyword)?;
-        let kw_norm = keyword.trim().replace(['·', ' '], "").to_lowercase();
-        let best = items
-            .iter()
-            .find(|it| {
-                let n = it
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .replace(['·', ' '], "")
-                    .to_lowercase();
-                !n.is_empty() && !n.contains("别墅") && (n == kw_norm || n.contains(&kw_norm))
-            })
-            .or_else(|| items.first());
-
-        let Some(top) = best else {
+        let Some(top) = pick_best_candidate(
+            &items,
+            |it| it.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            keyword,
+            true,
+        ) else {
             return Ok(None);
         };
         Ok(Some(BenchmarkInfo {
-            fang_newcode: String::new(),
             community_name: top.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             district: top.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             bizcircle: top.get("bizcircle").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             address: top.get("address").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             build_year: top.get("build_year").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            property_type: String::new(),
-            total_households: String::new(),
-            property_fee: String::new(),
             benchmark_price_sqm: top.get("benchmark_price_sqm").and_then(|v| v.as_f64()),
             benchmark_mom_pct: top.get("benchmark_mom_pct").and_then(|v| v.as_f64()),
-            weekly_price_sqm: None,
-            weekly_wow_pct: None,
-            bizcircle_price_sqm: None,
-            heat_level: String::new(),
             source_url: top.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             source: "917fc".to_string(),
+            ..Default::default()
         }))
     }
 }

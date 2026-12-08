@@ -1,25 +1,25 @@
-use crate::analytics::round_digits;
+use crate::analytics::{norm_name, round_digits};
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::fang::percent_encode_utf8;
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::parse_util::{
+    abs_url, extract_balanced_json_after, parse_comma_float, percent_encode_utf8, RE_AREA, RE_ROOMS,
+};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 const XFL_CHANNEL_SALE: i64 = 94349530167;
 const XFL_CHANNEL_RENT: i64 = 94349530177;
+const MAX_SPLIT_NEIGHBORHOODS: usize = 2;
 
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|m²|平方米|平米|平)").unwrap());
-static RE_ROOMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\d*厅?\d*卫?)").unwrap());
-static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北\s]{1,6}$").unwrap());
-static RE_CITY_ID: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#""current_city_id"\s*:\s*(\d+)"#).unwrap());
+type NeighborhoodSuggestion = (String, String, String, String, String);
+
+static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北\s]{1,6}$").unwrap());
+static RE_CITY_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""current_city_id"\s*:\s*(\d+)"#).unwrap());
 
 fn seed_city_ids() -> HashMap<String, i64> {
     let mut m = HashMap::new();
@@ -37,48 +37,6 @@ fn seed_city_ids() -> HashMap<String, i64> {
         m.insert(k.to_string(), v);
     }
     m
-}
-
-fn parse_comma_float(raw: &str) -> Option<f64> {
-    let cleaned = raw.replace(',', "");
-    RE_FLOAT
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn extract_ssr_data_obj(html: &str) -> Option<Value> {
-    let marker = "SSR_DATA";
-    let start_pos = html.find(marker)?;
-    let after = &html[start_pos + marker.len()..];
-    let brace_rel = after.find('{')?;
-    let bytes = after[brace_rel..].as_bytes();
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut escaped = false;
-    for (i, &b) in bytes.iter().enumerate() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_str = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return serde_json::from_str::<Value>(&after[brace_rel..=brace_rel + i]).ok();
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 pub fn parse_xingfuli_sale_json(
@@ -214,19 +172,16 @@ pub fn parse_xingfuli_sale_json(
             continue;
         }
 
-        let abs_url = if raw_url.starts_with("http") {
-            raw_url.to_string()
-        } else if raw_url.starts_with('/') {
-            format!("https://m.xflapp.com{raw_url}")
+        let url = if raw_url.starts_with("http://")
+            || raw_url.starts_with("https://")
+            || raw_url.starts_with('/')
+        {
+            abs_url(raw_url, "https://m.xflapp.com")
         } else {
             String::new()
         };
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: "xingfuli_esf".to_string(),
             source_listing_id: lid,
@@ -235,15 +190,12 @@ pub fn parse_xingfuli_sale_json(
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -351,7 +303,6 @@ pub fn parse_xingfuli_rent_json(
                 .and_then(|c| c[1].parse::<f64>().ok());
         }
 
-        // Extract community label from "整租·中海寰宇天下 4室2厅" or fallback
         let community_label = title
             .strip_prefix("整租·")
             .or_else(|| title.strip_prefix("合租·"))
@@ -368,27 +319,21 @@ pub fn parse_xingfuli_rent_json(
         let abs_url = format!("https://m.xflapp.com/zufang/{city_code}-{rid}.html");
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "xingfuli_zu".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
             orientation,
             rent_mode: rent_mode.to_string(),
-            is_outlier: false,
             excluded_reason,
             url: abs_url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
 
@@ -396,7 +341,7 @@ pub fn parse_xingfuli_rent_json(
 }
 
 pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<BenchmarkInfo> {
-    let root = extract_ssr_data_obj(html)?;
+    let root = serde_json::from_str::<Value>(extract_balanced_json_after(html, "SSR_DATA")?).ok()?;
     let loaders = root.get("data")?.get("loadersData")?.as_object()?;
     let detail_key = format!("\"@neighborDetail_{nid}\"");
     let nd = loaders
@@ -504,7 +449,6 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         .unwrap_or_default();
 
     Some(BenchmarkInfo {
-        fang_newcode: String::new(),
         community_name: comm_name,
         district: ni
             .get("district_name")
@@ -527,24 +471,21 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         property_fee: base_map.get("物业费").cloned().unwrap_or_default(),
         benchmark_price_sqm: price_num,
         benchmark_mom_pct: mom_pct,
-        weekly_price_sqm: None,
-        weekly_wow_pct: None,
         bizcircle_price_sqm,
-        heat_level: String::new(),
         source_url: url.to_string(),
         source: "xingfuli".to_string(),
+        ..Default::default()
     })
 }
 
-/// 幸福里 (`m.xflapp.com`) nationwide zero-CAPTCHA structured JSON collector.
-pub struct XingfuliCollector {
+pub(crate) struct XingfuliCollector {
     http: Arc<PoliteHttpClient>,
     blocked: AtomicBool,
     city_ids: Mutex<HashMap<String, i64>>,
 }
 
 impl XingfuliCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
             blocked: AtomicBool::new(false),
@@ -552,21 +493,25 @@ impl XingfuliCollector {
         }
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::Relaxed)
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.blocked.store(false, Ordering::Relaxed);
     }
 
-    /// Resolve Xingfuli numeric `city_id` for a given city code (cached in memory).
-    pub fn resolve_city_id(&self, city_code: &str) -> Result<Option<i64>, HttpError> {
+    fn resolve_city_id(&self, city_code: &str) -> Result<Option<i64>, HttpError> {
         let code = city_code.trim().to_lowercase();
         if code.is_empty() {
             return Ok(None);
         }
-        if let Some(&cid) = self.city_ids.lock().unwrap().get(&code) {
+        if let Some(&cid) = self
+            .city_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&code)
+        {
             return Ok(Some(cid));
         }
         if self.is_blocked() {
@@ -578,7 +523,10 @@ impl XingfuliCollector {
                 if resp.status == 200 {
                     if let Some(cap) = RE_CITY_ID.captures(&resp.text) {
                         if let Ok(cid) = cap[1].parse::<i64>() {
-                            self.city_ids.lock().unwrap().insert(code, cid);
+                            self.city_ids
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(code, cid);
                             return Ok(Some(cid));
                         }
                     }
@@ -593,12 +541,11 @@ impl XingfuliCollector {
         }
     }
 
-    /// Query `/f100/api/get_suggestion` to find exact Xingfuli `neighborhood_id`s.
     fn suggest_neighborhoods(
         &self,
         city_id: i64,
         keyword: &str,
-    ) -> Result<Vec<(String, String, String, String, String)>, HttpError> {
+    ) -> Result<Vec<NeighborhoodSuggestion>, HttpError> {
         let kw_q = percent_encode_utf8(keyword.trim());
         let url = format!(
             "https://m.xflapp.com/f100/api/get_suggestion?city_id={city_id}&house_type=2&source=h5&query={kw_q}"
@@ -618,7 +565,7 @@ impl XingfuliCollector {
             return Ok(Vec::new());
         };
 
-        let kw_norm = keyword.trim().replace(['·', '•', ' '], "").to_lowercase();
+        let kw_norm = norm_name(keyword.trim());
         let mut xiaoqu_hits = Vec::new();
         let mut fallback_hits = Vec::new();
         let mut seen_ids = HashSet::new();
@@ -668,7 +615,7 @@ impl XingfuliCollector {
                 .unwrap_or("")
                 .to_string();
 
-            let name_norm = name.replace(['·', '•', ' '], "").to_lowercase();
+            let name_norm = norm_name(&name);
             let relevant = kw_norm.is_empty()
                 || name_norm.contains(&kw_norm)
                 || kw_norm.contains(&name_norm);
@@ -689,7 +636,7 @@ impl XingfuliCollector {
         }
     }
 
-    pub fn fetch_sale_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
@@ -710,8 +657,7 @@ impl XingfuliCollector {
         let mut pages_fetched = 0usize;
         let mut total_reported = 0i64;
 
-        // Fetch up to top 2 matching neighborhood IDs (handles e.g. 望京西园三区/四区 or SOHO split)
-        for (nid, comm_name, _, _, _) in nids.iter().take(2) {
+        for (nid, comm_name, _, _, _) in nids.iter().take(MAX_SPLIT_NEIGHBORHOODS) {
             for page in 0..2 {
                 let offset = page * 30;
                 let url = format!(
@@ -756,7 +702,7 @@ impl XingfuliCollector {
         let meta = json!({
             "source": "m.xflapp.com/api/search(sale)",
             "city_id": city_id,
-            "matched_nids": nids.len().min(2),
+            "matched_nids": nids.len().min(MAX_SPLIT_NEIGHBORHOODS),
             "pages_fetched": pages_fetched,
             "reported_total": total_reported,
             "unique_fetched": dedup.len(),
@@ -764,7 +710,7 @@ impl XingfuliCollector {
         Ok((dedup, meta))
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_rent_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
@@ -785,7 +731,7 @@ impl XingfuliCollector {
         let mut pages_fetched = 0usize;
         let mut total_reported = 0i64;
 
-        for (nid, comm_name, _, _, _) in nids.iter().take(2) {
+        for (nid, comm_name, _, _, _) in nids.iter().take(MAX_SPLIT_NEIGHBORHOODS) {
             for page in 0..2 {
                 let offset = page * 20;
                 let url = format!(
@@ -830,7 +776,7 @@ impl XingfuliCollector {
         let meta = json!({
             "source": "m.xflapp.com/api/search(rent)",
             "city_id": city_id,
-            "matched_nids": nids.len().min(2),
+            "matched_nids": nids.len().min(MAX_SPLIT_NEIGHBORHOODS),
             "pages_fetched": pages_fetched,
             "reported_total": total_reported,
             "unique_fetched": dedup.len(),
@@ -838,7 +784,7 @@ impl XingfuliCollector {
         Ok((dedup, meta))
     }
 
-    pub fn search_communities(
+    pub(crate) fn search_communities(
         &self,
         city_code: &str,
         keyword: &str,
@@ -871,7 +817,7 @@ impl XingfuliCollector {
         Ok(out)
     }
 
-    pub fn fetch_benchmark(
+    pub(crate) fn fetch_benchmark(
         &self,
         city_code: &str,
         keyword: &str,

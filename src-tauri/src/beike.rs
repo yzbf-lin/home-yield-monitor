@@ -1,50 +1,27 @@
 use crate::analytics::round_digits;
 use crate::cities::CityInfo;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::fang::percent_encode_utf8;
 use crate::http_client::{HttpError, HttpResponse, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
-use once_cell::sync::Lazy;
+use crate::parse_util::{
+    abs_url, elem_text, parse_comma_float, percent_encode_utf8, sel, RE_AREA, RE_ROOMS, RE_YEAR,
+};
 use regex::Regex;
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-static RE_WS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_FLOAT: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
-static RE_ROOMS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+室\d*厅?\d*卫?)").unwrap());
-static RE_AREA: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|m²|平米|平方米|平)").unwrap());
-static RE_ESF_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/ershoufang/(\d+)\.html").unwrap());
-static RE_ZU_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/zufang/([A-Za-z0-9]+)\.html").unwrap());
-static RE_XQ_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"/xiaoqu/(\d+)/?").unwrap());
-static RE_ORIENT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[东西南北\s/]{1,8}$").unwrap());
-static RE_YEAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d{4})年").unwrap());
-static EMPTY_LISTINGS: Lazy<Regex> = Lazy::new(|| {
+static RE_ESF_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/ershoufang/(\d+)\.html").unwrap());
+static RE_ZU_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/zufang/([A-Za-z0-9]+)\.html").unwrap());
+static RE_XQ_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/xiaoqu/(\d+)/?").unwrap());
+static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北\s/]{1,8}$").unwrap());
+static EMPTY_LISTINGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"没有找到(?:相关|符合条件的)房源|暂无(?:相关|符合条件的)房源|(?:共找到|为您找到)\s*0\s*套").unwrap()
 });
-
-fn clean_text(text: &str) -> String {
-    RE_WS.replace_all(text, " ").trim().to_string()
-}
-
-fn elem_text(el: ElementRef<'_>, sep: &str) -> String {
-    let joined: String = el.text().collect::<Vec<_>>().join(sep);
-    clean_text(&joined)
-}
-
-fn parse_comma_float(text: &str) -> Option<f64> {
-    let cleaned = text.replace(',', "");
-    RE_FLOAT
-        .captures(&cleaned)
-        .and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn sel(s: &str) -> Selector {
-    Selector::parse(s).unwrap()
-}
 
 #[derive(Clone, Copy)]
 enum ListingChannel {
@@ -55,8 +32,8 @@ enum ListingChannel {
 fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<Vec<ListingRecord>, HttpError> {
     let doc = Html::parse_document(html);
     let (label, card_selector) = match channel {
-        ListingChannel::Sale => ("二手房", sel("ul.sellListContent > li")),
-        ListingChannel::Rent => ("租房", sel("div.content__list--item")),
+        ListingChannel::Sale => ("二手房", sel!("ul.sellListContent > li")),
+        ListingChannel::Rent => ("租房", sel!("div.content__list--item")),
     };
     let mut cards = Vec::new();
     let mut visible_text = String::new();
@@ -100,41 +77,32 @@ fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<
     Ok(records)
 }
 
-/// Parse Beike (`{code}.ke.com/ershoufang/...`) secondhand listing HTML.
 pub fn parse_beike_esf_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
     listing_page(html, city_code, ListingChannel::Sale).unwrap_or_default()
 }
 
 fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord> {
-    let title_a_sel = sel("div.title a[href]");
-    let pos_a_sel = sel("div.positionInfo a");
-    let house_info_sel = sel("div.houseInfo");
-    let total_sel = sel("div.totalPrice, div.totalPrice2");
-    let unit_sel = sel("div.unitPrice");
-
+    let origin = format!("https://{city_code}.ke.com");
     let now = now_iso();
     let mut seen = HashSet::new();
     let mut records = Vec::new();
 
     for li in cards {
-        let Some(a) = li.select(&title_a_sel).next() else {
+        let Some(a) = li.select(sel!("div.title a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("").trim();
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with('/') {
-            format!("https://{city_code}.ke.com{href}")
-        } else {
+        if !(href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/')) {
             continue;
-        };
-        if !abs_url.contains("/ershoufang/") {
+        }
+        let url = abs_url(href, &origin);
+        if !url.contains("/ershoufang/") {
             continue;
         }
         let raw_id = RE_ESF_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| c[1].to_string())
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
         let lid = format!("bk_s_{raw_id}");
         if !seen.insert(lid.clone()) {
             continue;
@@ -154,13 +122,13 @@ fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
         };
 
         let community_label = li
-            .select(&pos_a_sel)
+            .select(sel!("div.positionInfo a"))
             .next()
             .map(|e| elem_text(e, ""))
             .unwrap_or_default();
 
         let hinfo = li
-            .select(&house_info_sel)
+            .select(sel!("div.houseInfo"))
             .next()
             .map(|e| elem_text(e, " "))
             .unwrap_or_default();
@@ -194,11 +162,11 @@ fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
         }
 
         let total_price_wan = li
-            .select(&total_sel)
+            .select(sel!("div.totalPrice, div.totalPrice2"))
             .next()
             .and_then(|e| parse_comma_float(&elem_text(e, "")));
         let mut unit_price_sqm = li
-            .select(&unit_sel)
+            .select(sel!("div.unitPrice"))
             .next()
             .and_then(|e| {
                 e.value()
@@ -218,10 +186,6 @@ fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "sale".to_string(),
             source: "beike_esf".to_string(),
             source_listing_id: lid,
@@ -230,50 +194,40 @@ fn sale_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
             area_sqm,
             total_price_wan,
             unit_price_sqm,
-            monthly_rent: None,
-            rent_per_sqm_month: None,
             rooms,
             orientation,
-            rent_mode: String::new(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
     records
 }
 
-/// Parse Beike (`{code}.zu.ke.com/zufang/...`) rental listing HTML (`div.content__list--item`).
 pub fn parse_beike_zu_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
     listing_page(html, city_code, ListingChannel::Rent).unwrap_or_default()
 }
 
 fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord> {
-    let title_a_sel = sel("p.content__list--item--title a[href]");
-    let des_sel = sel("p.content__list--item--des");
-    let price_sel = sel("span.content__list--item-price em, span.content__list--item-price");
-
+    let origin = format!("https://{city_code}.zu.ke.com");
     let now = now_iso();
     let mut seen = HashSet::new();
     let mut records = Vec::new();
 
     for card in cards {
-        let Some(a) = card.select(&title_a_sel).next() else {
+        let Some(a) = card.select(sel!("p.content__list--item--title a[href]")).next() else {
             continue;
         };
         let href = a.value().attr("href").unwrap_or("").trim();
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with('/') {
-            format!("https://{city_code}.zu.ke.com{href}")
-        } else {
+        if !(href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/')) {
             continue;
-        };
+        }
+        let url = abs_url(href, &origin);
         let raw_id = RE_ZU_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| c[1].to_string())
-            .unwrap_or_else(|| abs_url.clone());
+            .unwrap_or_else(|| url.clone());
         let lid = format!("bk_r_{raw_id}");
         if !seen.insert(lid.clone()) {
             continue;
@@ -292,7 +246,7 @@ fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
         let rent_mode = if is_shared { "合租" } else { "整租" };
 
         let des_text = card
-            .select(&des_sel)
+            .select(sel!("p.content__list--item--des"))
             .next()
             .map(|e| elem_text(e, " "))
             .unwrap_or_default();
@@ -307,7 +261,6 @@ fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
             .map(|c| c[1].to_string())
             .unwrap_or_default();
 
-        // Title format: "整租·中海寰宇天下 2室1厅 南"
         let community_label = title
             .strip_prefix("整租·")
             .or_else(|| title.strip_prefix("合租·"))
@@ -317,7 +270,7 @@ fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
             .unwrap_or_default();
 
         let monthly_rent = card
-            .select(&price_sel)
+            .select(sel!("span.content__list--item-price em, span.content__list--item-price"))
             .next()
             .and_then(|e| parse_comma_float(&elem_text(e, "")));
         let rent_per_sqm_month = match (monthly_rent, area_sqm) {
@@ -329,44 +282,33 @@ fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
         }
 
         records.push(ListingRecord {
-            id: None,
-            snapshot_id: None,
-            community_id: None,
-            snapshot_date: None,
             listing_type: "rent".to_string(),
             source: "beike_zu".to_string(),
             source_listing_id: lid,
             title,
             community_label,
             area_sqm,
-            total_price_wan: None,
-            unit_price_sqm: None,
             monthly_rent,
             rent_per_sqm_month,
             rooms,
-            orientation: String::new(),
             rent_mode: rent_mode.to_string(),
-            is_outlier: false,
             excluded_reason,
-            url: abs_url,
+            url,
             captured_at: now.clone(),
+            ..Default::default()
         });
     }
     records
 }
 
-/// Parse Beike (`{code}.ke.com/xiaoqu/rs{kw}/`) community list HTML.
 pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
     let doc = Html::parse_document(html);
-    let li_sel = sel("ul.listContent > li.xiaoquListItem");
-    let title_a_sel = sel("div.title a[href]");
-    let price_sel = sel("div.totalPrice span");
-    let pos_sel = sel("div.positionInfo");
+    let origin = format!("https://{city_code}.ke.com");
 
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for li in doc.select(&li_sel) {
-        let Some(a) = li.select(&title_a_sel).next() else {
+    for li in doc.select(sel!("ul.listContent > li.xiaoquListItem")) {
+        let Some(a) = li.select(sel!("div.title a[href]")).next() else {
             continue;
         };
         let name = elem_text(a, "");
@@ -374,24 +316,22 @@ pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
             continue;
         }
         let href = a.value().attr("href").unwrap_or("").trim();
-        let abs_url = if href.starts_with("http") {
-            href.to_string()
-        } else if href.starts_with('/') {
-            format!("https://{city_code}.ke.com{href}")
+        let url = if href.starts_with("http://") || href.starts_with("https://") || href.starts_with('/') {
+            abs_url(href, &origin)
         } else {
             String::new()
         };
         let xq_id = RE_XQ_ID
-            .captures(&abs_url)
+            .captures(&url)
             .map(|c| c[1].to_string())
             .unwrap_or_default();
         let benchmark_price = li
-            .select(&price_sel)
+            .select(sel!("div.totalPrice span"))
             .next()
             .and_then(|e| parse_comma_float(&elem_text(e, "")))
             .filter(|&p| p > 500.0);
         let pos_txt = li
-            .select(&pos_sel)
+            .select(sel!("div.positionInfo"))
             .next()
             .map(|e| elem_text(e, " "))
             .unwrap_or_default();
@@ -408,7 +348,7 @@ pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
             "district": pos_txt,
             "build_year": build_year,
             "benchmark_price_sqm": benchmark_price,
-            "url": abs_url,
+            "url": url,
         }));
     }
     out
@@ -431,33 +371,32 @@ fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<
     vec![format!("{base}{filter}/"), format!("{base}pg2{filter}/")]
 }
 
-/// Collect public listings or use a configured session when present.
-pub struct BeikeCollector {
+pub(crate) struct BeikeCollector {
     http: Arc<PoliteHttpClient>,
     access_state: AtomicU8,
 }
 
 impl BeikeCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
             access_state: AtomicU8::new(ACCESS_READY),
         }
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.access_state.load(Ordering::Relaxed) == ACCESS_BLOCKED
     }
 
-    pub fn needs_login(&self) -> bool {
+    pub(crate) fn needs_login(&self) -> bool {
         self.access_state.load(Ordering::Relaxed) == ACCESS_LOGIN_REQUIRED
     }
 
-    pub fn has_cookie(&self) -> bool {
+    fn has_cookie(&self) -> bool {
         self.http.has_platform_cookie("beike")
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.access_state.store(ACCESS_READY, Ordering::Relaxed);
     }
 
@@ -481,11 +420,6 @@ impl BeikeCollector {
             HttpError::Other(_) => return,
         };
         self.access_state.fetch_max(state, Ordering::Relaxed);
-    }
-
-    /// Resolve a Beike `communityId` using the site's community search.
-    pub fn resolve_community_id(&self, city: &CityInfo, keyword: &str) -> Option<String> {
-        self.lookup_community_id(city, keyword).ok().flatten()
     }
 
     fn lookup_community_id(&self, city: &CityInfo, keyword: &str) -> Result<Option<String>, HttpError> {
@@ -518,7 +452,7 @@ impl BeikeCollector {
         Ok(id)
     }
 
-    pub fn fetch_sale_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
         city: &CityInfo,
         search_keyword: &str,
@@ -572,7 +506,7 @@ impl BeikeCollector {
         Ok((dedup, meta))
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_rent_listings(
         &self,
         city: &CityInfo,
         search_keyword: &str,
@@ -586,12 +520,12 @@ impl BeikeCollector {
         let mut dedup = Vec::new();
         let mut pages_fetched = 0usize;
 
+        const WHOLE_UNIT_RENT_FILTER: &str = "rt200600000001";
         for page in 1..=2 {
-            // rt200600000001 = whole-unit rental (整租)
             let url = if page == 1 {
-                format!("https://{code}.zu.ke.com/zufang/rt200600000001rs{kw_q}/")
+                format!("https://{code}.zu.ke.com/zufang/{WHOLE_UNIT_RENT_FILTER}rs{kw_q}/")
             } else {
-                format!("https://{code}.zu.ke.com/zufang/pg{page}rt200600000001rs{kw_q}/")
+                format!("https://{code}.zu.ke.com/zufang/pg{page}{WHOLE_UNIT_RENT_FILTER}rs{kw_q}/")
             };
             match self.get(&url) {
                 Ok(resp) => {
@@ -626,7 +560,7 @@ impl BeikeCollector {
         Ok((dedup, meta))
     }
 
-    pub fn search_communities(
+    pub(crate) fn search_communities(
         &self,
         city: &CityInfo,
         keyword: &str,
@@ -634,7 +568,6 @@ impl BeikeCollector {
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok(Vec::new());
         };
-        // If user has Cookie, fetch full xiaoqu page with benchmark price; otherwise use public headerSearch!
         if self.has_cookie() {
             let kw_q = percent_encode_utf8(keyword.trim());
             let url = format!("https://{code}.ke.com/xiaoqu/rs{kw_q}/");
@@ -650,7 +583,6 @@ impl BeikeCollector {
             }
         }
 
-        // Public zero-auth fallback via headerSearch
         let Some(cid) = city.lianjia_city_id else {
             return Ok(Vec::new());
         };
@@ -692,7 +624,7 @@ impl BeikeCollector {
         Ok(out)
     }
 
-    pub fn fetch_benchmark(
+    pub(crate) fn fetch_benchmark(
         &self,
         city: &CityInfo,
         keyword: &str,
@@ -710,23 +642,13 @@ impl BeikeCollector {
                     return Ok(None);
                 };
                 Ok(Some(BenchmarkInfo {
-                    fang_newcode: String::new(),
                     community_name: top.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     district: top.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    bizcircle: String::new(),
-                    address: String::new(),
                     build_year: top.get("build_year").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    property_type: String::new(),
-                    total_households: String::new(),
-                    property_fee: String::new(),
                     benchmark_price_sqm: top.get("benchmark_price_sqm").and_then(|v| v.as_f64()),
-                    benchmark_mom_pct: None,
-                    weekly_price_sqm: None,
-                    weekly_wow_pct: None,
-                    bizcircle_price_sqm: None,
-                    heat_level: String::new(),
                     source_url: top.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     source: "beike".to_string(),
+                    ..Default::default()
                 }))
             }
             Err(e) => Err(e),

@@ -72,7 +72,6 @@ impl std::error::Error for HttpError {}
 
 pub struct HttpResponse {
     pub status: u16,
-    pub final_url: String,
     pub text: String,
 }
 
@@ -125,7 +124,7 @@ impl CookieProvider for BeikeCookieProvider {
         if !is_beike_https(url) {
             return;
         }
-        let mut state = self.0.write().unwrap();
+        let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
         for value in headers.filter_map(|v| v.to_str().ok()) {
             let Ok(cookie) = cookie_store::Cookie::parse(value, url) else {
                 continue;
@@ -149,7 +148,7 @@ impl CookieProvider for BeikeCookieProvider {
         if !is_beike_https(url) {
             return None;
         }
-        let state = self.0.read().unwrap();
+        let state = self.0.read().unwrap_or_else(|e| e.into_inner());
         let mut cookies = state.received.matches(url);
         cookies.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
         let pairs: Vec<_> = cookies
@@ -208,10 +207,7 @@ struct PlatformSessions {
 pub struct PoliteHttpClient {
     client: Client,
     default_delay: Duration,
-    host_delays: HashMap<String, Duration>,
     max_retries: usize,
-    /// Per-host (or shared platform-group) mutex ensuring strictly 1 in-flight request
-    /// across the entire process plus timestamp of last completion for jittered pacing.
     host_gates: Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>,
     sessions: RwLock<PlatformSessions>,
     jitter_seq: AtomicU64,
@@ -225,18 +221,9 @@ impl PoliteHttpClient {
             .build()
             .expect("failed to build reqwest client");
 
-        let mut host_delays = HashMap::new();
-        host_delays.insert("m.fang.com".to_string(), Duration::from_millis(500));
-        host_delays.insert("zu.fang.com".to_string(), Duration::from_millis(2400));
-        host_delays.insert("m.anjuke.com".to_string(), Duration::from_millis(3800));
-        host_delays.insert("m.58.com".to_string(), Duration::from_millis(3800));
-        host_delays.insert("m.5i5j.com".to_string(), Duration::from_millis(750));
-        host_delays.insert("m.xflapp.com".to_string(), Duration::from_millis(900));
-
         Self {
             client,
             default_delay: Duration::from_millis(REQUEST_DELAY_MS.max(450)),
-            host_delays,
             max_retries: MAX_RETRIES,
             host_gates: Mutex::new(HashMap::new()),
             sessions: RwLock::new(PlatformSessions::default()),
@@ -249,7 +236,7 @@ impl PoliteHttpClient {
             .replace(['\r', '\n'], " ")
             .trim()
             .to_string();
-        let mut guard = self.sessions.write().unwrap();
+        let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         // Responses still in flight belong to the previous client's cookie
         // provider and cannot repopulate a cleared or replaced session.
         if platform_id == "beike" {
@@ -263,7 +250,7 @@ impl PoliteHttpClient {
     }
 
     pub fn load_platform_cookies(&self, map: &HashMap<String, String>) {
-        let mut guard = self.sessions.write().unwrap();
+        let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         guard.configured.clear();
         for (k, v) in map {
             let cleaned = v.replace(['\r', '\n'], " ").trim().to_string();
@@ -275,7 +262,7 @@ impl PoliteHttpClient {
     }
 
     pub fn has_platform_cookie(&self, platform_id: &str) -> bool {
-        let guard = self.sessions.read().unwrap();
+        let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
         guard
             .configured
             .get(platform_id)
@@ -284,7 +271,7 @@ impl PoliteHttpClient {
     }
 
     pub fn platform_cookie_meta(&self, platform_id: &str) -> (bool, String, usize) {
-        let guard = self.sessions.read().unwrap();
+        let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
         match guard.configured.get(platform_id) {
             Some(s) if !s.trim().is_empty() => {
                 let len = s.len();
@@ -314,12 +301,20 @@ impl PoliteHttpClient {
         } else {
             return None;
         };
-        self.sessions.read().unwrap().configured.get(key).cloned()
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .configured
+            .get(key)
+            .cloned()
     }
 
     fn host_base_delay(&self, host: &str) -> Duration {
-        if let Some(&d) = self.host_delays.get(host) {
-            return d;
+        match host {
+            "m.fang.com" => return Duration::from_millis(500),
+            "zu.fang.com" => return Duration::from_millis(2400),
+            "m.5i5j.com" => return Duration::from_millis(750),
+            _ => {}
         }
         if host.ends_with(".917fc.com") || host == "917fc.com" {
             return Duration::from_millis(1350);
@@ -339,7 +334,6 @@ impl PoliteHttpClient {
         self.default_delay
     }
 
-    /// Add non-robotic +15%..+45% randomized jitter on top of base host delay.
     fn jittered_delay(&self, base: Duration) -> Duration {
         if base.is_zero() {
             return Duration::ZERO;
@@ -353,7 +347,7 @@ impl PoliteHttpClient {
         x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         x ^= x >> 31;
-        let pct = 15 + (x % 31); // 15% .. 45%
+        let pct = 15 + (x % 31);
         let extra_ms = (base.as_millis() as u64 * pct) / 100;
         base + Duration::from_millis(extra_ms)
     }
@@ -376,7 +370,7 @@ impl PoliteHttpClient {
         } else {
             host.clone()
         };
-        let mut gates = self.host_gates.lock().unwrap();
+        let mut gates = self.host_gates.lock().unwrap_or_else(|e| e.into_inner());
         let gate = gates
             .entry(gate_key)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
@@ -384,17 +378,12 @@ impl PoliteHttpClient {
         (host, gate)
     }
 
-    fn decode_body(bytes: &[u8], content_type: &str, force_gbk: bool) -> String {
-        if force_gbk {
-            let (cow, _, _) = GBK.decode(bytes);
-            return cow.into_owned();
-        }
+    fn decode_body(bytes: &[u8], content_type: &str) -> String {
         let ct_low = content_type.to_lowercase();
         if ct_low.contains("gbk") || ct_low.contains("gb2312") || ct_low.contains("gb18030") {
             let (cow, _, _) = GBK.decode(bytes);
             return cow.into_owned();
         }
-        // Inspect first 4096 bytes for HTML meta charset if Content-Type omits it
         let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
         if head.contains("charset=gb2312")
             || head.contains("charset=gbk")
@@ -439,9 +428,8 @@ impl PoliteHttpClient {
         let base_delay = self.host_base_delay(&host);
         let mut last_err = String::new();
         for attempt in 1..=self.max_retries {
-            // Serialize requests per host/group (concurrency = 1) with jittered spacing
             let req_res = {
-                let mut last_ts = gate.lock().unwrap();
+                let mut last_ts = gate.lock().unwrap_or_else(|e| e.into_inner());
                 let spacing = self.jittered_delay(base_delay);
                 if let Some(prev) = *last_ts {
                     let elapsed = prev.elapsed();
@@ -450,7 +438,11 @@ impl PoliteHttpClient {
                     }
                 }
                 let client = if beike {
-                    self.sessions.read().unwrap().beike.client()
+                    self.sessions
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .beike
+                        .client()
                 } else {
                     self.client.clone()
                 };
@@ -491,8 +483,7 @@ impl PoliteHttpClient {
                             .to_string();
                         match resp.bytes() {
                             Ok(bytes) => {
-                                let text = Self::decode_body(&bytes, &ct, false);
-                                // Detect inline CAPTCHA/anti-bot interstitials without bypassing
+                                let text = Self::decode_body(&bytes, &ct);
                                 if text.len() < 12000 {
                                     let low_body = text.to_lowercase();
                                     if BLOCK_BODY_MARKERS.iter().any(|m| low_body.contains(m)) {
@@ -501,11 +492,7 @@ impl PoliteHttpClient {
                                         )));
                                     }
                                 }
-                                return Ok(HttpResponse {
-                                    status,
-                                    final_url,
-                                    text,
-                                });
+                                return Ok(HttpResponse { status, text });
                             }
                             Err(e) => last_err = e.to_string(),
                         }
@@ -524,6 +511,12 @@ impl PoliteHttpClient {
             "Failed GET {url} after {} attempts: {last_err}",
             self.max_retries
         )))
+    }
+}
+
+impl Default for PoliteHttpClient {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

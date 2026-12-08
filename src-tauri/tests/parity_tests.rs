@@ -1,4 +1,4 @@
-use home_viewer_lib::analytics::compute_daily_snapshot;
+use home_viewer_lib::analytics::{compute_daily_snapshot, SnapshotContext};
 use home_viewer_lib::config::AppPaths;
 use home_viewer_lib::db::Database;
 use home_viewer_lib::models::{BenchmarkInfo, DailySnapshot, LianjiaSupplyInfo, ListingRecord};
@@ -15,8 +15,6 @@ fn live_db_path() -> PathBuf {
         .join("home_viewer.db")
 }
 
-/// Reset analytics-stage flags while preserving parser-stage flags (`foreclosure`, `shared_rent`)
-/// so stored listings replay identically through `compute_daily_snapshot`.
 fn reset_for_analytics_replay(mut rec: ListingRecord) -> ListingRecord {
     rec.is_outlier = false;
     if !matches!(rec.excluded_reason.as_str(), "foreclosure" | "shared_rent") {
@@ -49,9 +47,6 @@ fn check_opt_f64(
     }
 }
 
-/// Layer 1 Verification:
-/// Deterministic offline replay of ALL 52 real compounds' stored listings from `data/home_viewer.db`
-/// through the Rust analytics engine, compared field-by-field against the Python-computed snapshots.
 #[test]
 fn test_all_52_compounds_offline_replay_matches_python_baseline() {
     let db_path = live_db_path();
@@ -80,7 +75,6 @@ fn test_all_52_compounds_offline_replay_matches_python_baseline() {
         let mut all_listings = db
             .get_listings_for_snapshot(cid, Some(&base.snapshot_date), None, true)
             .unwrap();
-        // Restore original scrape/insertion order (id ASC) for deterministic dedup tie-breaking
         all_listings.sort_by_key(|r| r.id.unwrap_or(0));
 
         let sale_listings: Vec<ListingRecord> = all_listings
@@ -111,15 +105,16 @@ fn test_all_52_compounds_offline_replay_matches_python_baseline() {
             &base.fetched_at,
             sale_listings,
             rent_listings,
-            bm.as_ref(),
-            lj.as_ref(),
-            None,
+            SnapshotContext {
+                benchmark: bm.as_ref(),
+                lianjia_benchmark: lj.as_ref(),
+                extra_meta: None,
+            },
         );
 
         let mut item_exact_diffs = Vec::new();
         let mut item_hard_diffs = Vec::new();
 
-        // Integer & status exact checks
         if base.status != replayed.status {
             item_hard_diffs.push(format!(
                 "[{}] status: baseline={} vs rust={}",
@@ -151,7 +146,6 @@ fn test_all_52_compounds_offline_replay_matches_python_baseline() {
             ));
         }
 
-        // Exact (tol=0.0) check for rounding diagnostics vs strict tolerance check (tol <= 1 ULP of round)
         let float_checks: &[(&str, Option<f64>, Option<f64>, f64)] = &[
             ("sale_unit_median", base.sale_unit_median, replayed.sale_unit_median, 0.11),
             ("sale_unit_mean_trimmed", base.sale_unit_mean_trimmed, replayed.sale_unit_mean_trimmed, 0.11),
@@ -214,9 +208,6 @@ fn test_all_52_compounds_offline_replay_matches_python_baseline() {
     assert_eq!(exact_matches, total_checked);
 }
 
-/// Layer 2 Verification (Live Network — isolated temporary SQLite DB, never mutates live DB):
-/// Scrapes representative communities spanning all 5 Fuzhou districts + apartment/residential/room-filter
-/// tracks using the Rust live collector, and compares side-by-side against the Python baseline snapshots.
 #[test]
 #[ignore = "Live network parity check; run with `cargo test --test parity_tests -- --ignored --nocapture`"]
 fn test_live_rust_collector_vs_python_baseline() {
@@ -224,7 +215,6 @@ fn test_live_rust_collector_vs_python_baseline() {
     let base_db = Database::open(&db_path).expect("open live baseline db");
     let all_comms = base_db.list_communities(false).unwrap();
 
-    // 7 representative tracks covering ALL 5 Fuzhou districts + apartment 1R/2R + residential
     let target_names = [
         "中海寰宇公寓 · 1室单层 (≤65㎡)",
         "中海寰宇公寓 · 2室复式LOFT (≤65㎡)",
@@ -283,7 +273,6 @@ fn test_live_rust_collector_vs_python_baseline() {
             .expect("rust live sync should succeed");
         let rust_snap: DailySnapshot = serde_json::from_value(sync_res["snapshot"].clone()).unwrap();
 
-        // Compare raw parsed listings on overlapping source_listing_ids to verify HTML parser parity
         let base_listings = base_db
             .get_listings_for_snapshot(orig_cid, Some(&base_snap.snapshot_date), None, true)
             .unwrap();
@@ -434,8 +423,6 @@ fn test_live_rust_collector_vs_python_baseline() {
             }
         }
 
-        // Adapt rent/yield band to overlapping *area-enriched* rent listings
-        // (mobile fallback enriches top-16 areas; intraday rank rotation moves listings across #16/#17)
         let rent_overlap_ratio = if base_rent_enriched_n > 0 {
             rent_enriched_overlap as f64 / base_rent_enriched_n as f64
         } else {

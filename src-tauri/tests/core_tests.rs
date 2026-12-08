@@ -1,6 +1,6 @@
 use home_viewer_lib::analytics::{
     compute_daily_snapshot, compute_deltas, compute_net_yield, filter_and_flag_listings,
-    matches_community,
+    matches_community, SnapshotContext,
 };
 use home_viewer_lib::anjuke::{parse_anjuke_community_page, parse_anjuke_rent_page};
 use home_viewer_lib::cities::{count_cities_for_source, list_cities, resolve_city};
@@ -126,7 +126,6 @@ fn test_matches_community_and_analytics_dedup_iqr_net() {
     assert!(!matches_community(&neighbor, &comm));
     assert!(!matches_community(&near_ad, &comm));
 
-    // Near-duplicate brokerage dedup + IQR outlier detection
     let sales = vec![
         make_sale("s1", "中海寰宇天下", "房东直卖好房", 43.0, 43.0, 10000.0, "1室1厅"),
         make_sale("s2", "中海寰宇天下", "经纪人重复铺房", 43.0, 43.0, 10000.0, "1室1厅"),
@@ -141,7 +140,14 @@ fn test_matches_community_and_analytics_dedup_iqr_net() {
         make_rent("r1", "中海寰宇天下", "整租1室精装", 43.0, 1500.0, "1室1厅"),
         make_rent("r2", "中海寰宇天下", "整租1室朝南", 45.0, 1575.0, "1室1厅"),
     ];
-    let (snap, stored) = compute_daily_snapshot(&comm, "2026-12-07", "2026-12-07 10:00:00", sales, rents, None, None, None);
+    let (snap, stored) = compute_daily_snapshot(
+        &comm,
+        "2026-12-07",
+        "2026-12-07 10:00:00",
+        sales,
+        rents,
+        SnapshotContext::default(),
+    );
     assert_eq!(snap.status, "ok");
     assert_eq!(snap.sale_count_deduped, 1);
     assert_eq!(snap.sale_count_valid, 6);
@@ -149,12 +155,10 @@ fn test_matches_community_and_analytics_dedup_iqr_net() {
     assert!(snap.annual_yield_pct.unwrap() > 4.0);
     assert!(snap.net_annual_yield_pct.unwrap() < snap.annual_yield_pct.unwrap());
 
-    // Zero-discount net yield formula check
     let net = compute_net_yield(Some(10000.0), Some(50.0), 0.0, 0.0, 0.0, 0.0);
     assert_eq!(net.net_annual_yield_pct, Some(6.0));
     assert_eq!(net.effective_sale_unit, Some(10000.0));
 
-    // Room filter check
     let mut room_comm = make_comm();
     room_comm.room_counts = vec![2];
     let mixed = vec![
@@ -165,7 +169,6 @@ fn test_matches_community_and_analytics_dedup_iqr_net() {
     assert_eq!(clean_r.len(), 1);
     assert_eq!(clean_r[0].source_listing_id, "m2");
 
-    // Deltas check
     let mut prev = DailySnapshot::new_empty(1, "2026-12-06".into(), "2026-12-06 09:30:00".into());
     prev.annual_yield_pct = Some(4.0);
     prev.net_annual_yield_pct = Some(3.6);
@@ -242,9 +245,10 @@ fn test_fang_parsers_and_gbk_encoding() {
     assert_eq!(xq.len(), 1);
     assert_eq!(xq[0]["newcode"], "2212151916");
 
-    let detail_html = "<h1>中海寰宇天下</h1><div>17110 元/㎡ 比上月 0.01% 小区参考价 建筑年代 2019 房屋总数 5000户</div>";
+    let detail_html = "<h1>中海寰宇天下</h1><div><span class=\"up\">10.1%</span> 17110 元/㎡ 比上月 <span class=\"down\">0.1%</span> 小区参考价 建筑年代 2019 房屋总数 5000户</div>";
     let bm = parse_fang_xiaoqu_detail(detail_html, "2212151916", "https://m.fang.com/xiaoqu/fz/2212151916.html");
     assert_eq!(bm.benchmark_price_sqm, Some(17110.0));
+    assert_eq!(bm.benchmark_mom_pct, Some(-0.1));
     let bm2 = parse_fang_weekreport("<div>较高 交易热度 本小区均价环比上周下降 0.35%</div>", bm);
     assert_eq!(bm2.heat_level, "较高");
     assert_eq!(bm2.weekly_wow_pct, Some(-0.35));
@@ -302,7 +306,6 @@ fn test_existing_live_database_reads_cleanly_without_mutation() {
     assert_eq!(ov["total_communities"].as_u64(), Some(comms.len() as u64));
     assert!(ov["district_summary"].as_array().unwrap().len() >= 5);
 
-    // Verify snapshots & listings deserialize cleanly
     let first_id = comms[0].id.unwrap();
     let hist = svc.db.get_snapshots_history(first_id, 30).unwrap();
     assert!(!hist.is_empty());
@@ -312,7 +315,6 @@ fn test_existing_live_database_reads_cleanly_without_mutation() {
 
 #[test]
 fn test_multi_source_parsers_and_recommendation_isolation() {
-    // 1. 917fc sell + chuzu + xiaoqu + "猜你喜欢" isolation
     let html_917_sell = r#"
     <div class="hList">
       <div class="list rel" id="sellHouseList">
@@ -378,7 +380,6 @@ fn test_multi_source_parsers_and_recommendation_isolation() {
     assert_eq!(x917[0]["benchmark_price_sqm"], 25331.0);
     assert_eq!(x917[0]["benchmark_mom_pct"], 1.28);
 
-    // 2. 5i5j sale + rent + xiaoqu + zero-result guard
     let html_5i5j_esf = r#"
     <div>望京西园二手房共找到226套房源</div>
     <ul class="er_list">
@@ -438,7 +439,6 @@ fn test_multi_source_parsers_and_recommendation_isolation() {
     assert_eq!(x5[0]["benchmark_price_sqm"], 45589.0);
     assert_eq!(x5[0]["esf_count"], 59);
 
-    // 3. Anjuke mobile rent JSON & community HTML
     let html_ajk_rent = r#"
     <html><script>window.SSR_DATA = {"listData":{"code":0,"data":{"infolist":[
       {"houseId":"4868963628788738","title":"中海LOFT65平两房","price":"1500","unit":"元/月","subTitle":"2室·63.10㎡·中海寰宇天下(商住楼)·高新区"},
@@ -464,7 +464,6 @@ fn test_multi_source_parsers_and_recommendation_isolation() {
     assert_eq!(xajk[0]["name"], "中海寰宇天下");
     assert_eq!(xajk[0]["benchmark_price_sqm"], 16539.0);
 
-    // 4. City multi-source metadata + SourceConfig normalization + breakdown
     assert!(count_cities_for_source("fang") >= 600);
     assert!(count_cities_for_source("917fc") >= 200);
     assert_eq!(count_cities_for_source("5i5j"), 10);
@@ -549,7 +548,6 @@ fn test_telemetry_breakers_half_open_and_persistence() {
     let db = Database::open(&db_path).unwrap();
     let svc = HomeViewerService::from_db(db, paths.clone());
 
-    // 1. Consecutive transient errors: 1st & 2nd degrade, 3rd opens circuit breaker
     assert_eq!(svc.sources.telemetry.can_attempt("917fc"), Ok(false));
     svc.sources
         .telemetry
@@ -568,16 +566,13 @@ fn test_telemetry_breakers_half_open_and_persistence() {
     assert_eq!(svc.sources.telemetry.get_entry_json("917fc")["state"], "circuit_open");
     assert!(svc.sources.telemetry.can_attempt("917fc").is_err());
 
-    // 2. Immediate CAPTCHA/Blocked opens circuit breaker right away on anjuke
     svc.sources
         .telemetry
         .record_error("anjuke", &HttpError::Blocked("verifycode".into()), 300);
     assert_eq!(svc.sources.telemetry.get_entry_json("anjuke")["state"], "circuit_open");
     assert!(svc.sources.telemetry.can_attempt("anjuke").is_err());
-    // Unrelated source (fang) remains completely unaffected!
     assert_eq!(svc.sources.telemetry.can_attempt("fang"), Ok(false));
 
-    // 3. Persist telemetry & reload in a brand-new Service instance (simulates GUI reading after --sync-silent)
     svc.persist_source_telemetry();
     let db2 = Database::open(&db_path).unwrap();
     let svc2 = HomeViewerService::from_db(db2, paths);
@@ -585,7 +580,6 @@ fn test_telemetry_breakers_half_open_and_persistence() {
     assert_eq!(svc2.sources.telemetry.get_entry_json("917fc")["consecutive_errors"], 3);
     assert!(!svc2.sources.telemetry.recent_alerts(10).is_empty());
 
-    // 4. Cooldown expiry transitions cleanly to half-open probe, then success closes breaker
     svc2.sources
         .telemetry
         .set_cooldown_for_test("917fc", 1000, "test expired cooldown");
@@ -605,7 +599,6 @@ fn test_cross_source_dedup_and_single_source_isolation() {
     comm.room_counts = vec![];
     comm.match_keywords = vec!["中海寰宇".to_string()];
 
-    // Case A: Two listings from DIFFERENT platforms with slightly different room/label formats
     let mut s_fang = make_sale("esf_1", "中海寰宇天下", "精装两房", 89.2, 150.0, 16816.0, "2室1厅");
     s_fang.source = "fang_esf".into();
 
@@ -618,15 +611,11 @@ fn test_cross_source_dedup_and_single_source_isolation() {
         "2026-12-07T17:30:00",
         vec![s_fang.clone(), s_917],
         vec![],
-        None,
-        None,
-        None,
+        SnapshotContext::default(),
     );
     assert_eq!(snap_cross.sale_count_valid, 1);
     assert_eq!(snap_cross.sale_count_deduped, 1);
 
-    // Case B: Two listings from the SAME platform (fang) with distinct floorplans (2室1厅 vs 2室2厅)
-    // MUST NOT be falsely merged by Pass 2 (preserves single-source precision & parity).
     let mut s_fang2 = make_sale("esf_2", "中海寰宇天下", "精装双厅两房", 89.2, 150.0, 16816.0, "2室2厅");
     s_fang2.source = "fang_esf".into();
 
@@ -636,9 +625,7 @@ fn test_cross_source_dedup_and_single_source_isolation() {
         "2026-12-07T17:30:00",
         vec![s_fang, s_fang2],
         vec![],
-        None,
-        None,
-        None,
+        SnapshotContext::default(),
     );
     assert_eq!(snap_same.sale_count_valid, 2);
     assert_eq!(snap_same.sale_count_deduped, 0);
@@ -669,7 +656,6 @@ fn test_fault_isolation_and_good_snapshot_protection() {
     let created = svc.db.create_community(comm).unwrap();
     let cid = created.id.unwrap();
 
-    // Pool 1: fang FAILS completely (error), while 917fc succeeds cleanly for sale & rent
     let mut pool_ok = RawSourcePool::default();
     pool_ok.sales.insert(
         ("fang".into(), "fz".into(), "中海寰宇".into(), "None_None".into()),
@@ -725,13 +711,11 @@ fn test_fault_isolation_and_good_snapshot_protection() {
     assert_eq!(r1["snapshot"]["sale_count_valid"], 1);
     assert_eq!(r1["snapshot"]["rent_count_valid"], 1);
     assert_eq!(r1["snapshot"]["annual_yield_pct"], 3.0);
-    // Verify attempts trace recorded both failed fang and successful 917fc
     let sale_att = r1["snapshot"]["source_meta"]["sale_fetch"]["attempts"].as_array().unwrap();
     assert_eq!(sale_att.len(), 2);
     assert_eq!(sale_att[0]["status"], "error");
     assert_eq!(sale_att[1]["status"], "ok");
 
-    // Pool 2: Subsequent force-resync on the SAME day where ALL sources fail -> must preserve existing `ok` snapshot!
     let pool_all_fail = RawSourcePool::default();
     let r2 = svc
         .save_community_snapshot_from_pool(&created, &pool_all_fail, &cfg, "2026-12-07", "2026-12-07T17:45:00")
@@ -755,7 +739,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
         parse_xingfuli_rent_json, parse_xingfuli_sale_json, parse_xingfuli_xiaoqu_detail,
     };
 
-    // 1. Xingfuli sale JSON + rent JSON + xiaoqu SSR benchmark (matching real live m.xflapp.com JSON)
     let xfl_sale_val = serde_json::json!({
         "data": {
             "total": 2,
@@ -791,7 +774,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert_eq!(xfl_sales[0].excluded_reason, "");
     assert_eq!(xfl_sales[1].excluded_reason, "foreclosure");
 
-    // Verify Beijing-style subtitle ending with bizcircle ("望京") preserves exact neighborhood name
     let xfl_bj_sale = serde_json::json!({
         "data": {
             "total": 1,
@@ -861,7 +843,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert_eq!(xfl_bm.total_households, "6591户");
     assert_eq!(xfl_bm.property_fee, "2.15-4.00元/平/月");
 
-    // 2. Beike HTML parsers (sale, rent, xiaoqu)
     let bk_sale_html = r##"
     <ul class="sellListContent">
       <li class="clear">
@@ -910,7 +891,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert_eq!(bk_xqs[0]["name"], "中海寰宇天下");
     assert_eq!(bk_xqs[0]["benchmark_price_sqm"], 17200.0);
 
-    // 3. Anjuke & 58 mobile sale parser (shared DOM + img[alt] community extraction!)
     let ajk_58_sale_html = r##"
     <ul>
       <li class="item-wrap">
@@ -946,7 +926,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert_eq!(wuba_sales[0].source, "wuba_esf");
     assert_eq!(wuba_sales[0].community_label, "中海寰宇天下");
 
-    // 4. Local Cookie Store Persistence + AuthRequired -> needs_cookie telemetry + masked preview
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("cookies.db");
     let paths = AppPaths {
@@ -960,13 +939,11 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     let db = Database::open(&db_path).unwrap();
     let svc = HomeViewerService::from_db(db, paths.clone());
 
-    // Public listings are eligible for anonymous access. Only an actual login response
-    // should put this source into needs_cookie.
     let fz = resolve_city("福州").unwrap();
-    let (plan, _) = svc.sources.plan_sources_for_channel(
-        &SourceConfig::default(), "core_first", Some(&fz), "sale",
-    );
-    assert!(plan.iter().any(|s| s == "beike"));
+    let plan = svc
+        .sources
+        .plan_sources(&SourceConfig::default(), "core_first", Some(&fz));
+    assert!(plan.sources.iter().any(|s| s == "beike"));
     let err = HttpError::AuthRequired("login required".into());
     svc.sources.telemetry.record_error("beike", &err, 1);
     assert_eq!(
@@ -974,7 +951,6 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
         "needs_cookie"
     );
 
-    // Save Cookie (with accidental "Cookie: " prefix + newline) -> strips prefix, resets state, masks preview
     let st1 = svc
         .update_source_cookie(&serde_json::json!({
             "source_id": "beike",
@@ -998,13 +974,11 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
         "source_id": "beike", "cookie": "这是无效输入",
     })).is_err());
 
-    // Reload brand new Service from same DB -> Cookie automatically loaded into PoliteHttpClient
     let db2 = Database::open(&db_path).unwrap();
     let svc2 = HomeViewerService::from_db(db2, paths);
     assert!(svc2.sources.http.has_platform_cookie("beike"));
     assert!(!svc2.sources.http.has_platform_cookie("anjuke"));
 
-    // Clearing the saved session returns Beike to anonymous access.
     let st2 = svc2
         .update_source_cookie(&serde_json::json!({
             "source_id": "beike",
@@ -1044,29 +1018,26 @@ fn test_core_first_beike_xingfuli_with_supplement_fallback() {
     let cfg = SourceConfig::default();
     assert_eq!(cfg.strategy, "core_first");
 
-    // Public listings participate in the same core tier as signed-in listings.
-    let (plan_no_ck, w0_no_ck) =
-        svc.sources
-            .plan_sources_for_channel(&cfg, "core_first", Some(&fz), "sale");
-    assert_eq!(w0_no_ck, 2);
-    assert_eq!(&plan_no_ck[..2], &["beike", "xingfuli"]);
-    assert_eq!(plan_no_ck[2], "fang");
+    let plan_no_ck = svc
+        .sources
+        .plan_sources(&cfg, "core_first", Some(&fz));
+    assert_eq!(plan_no_ck.initial_wave_len, 2);
+    assert_eq!(&plan_no_ck.sources[..2], &["beike", "xingfuli"]);
+    assert_eq!(plan_no_ck.sources[2], "fang");
 
-    // With Beike cookie: BOTH Beike & Xingfuli form Wave 0 core tier (wave0_n = 2)!
     svc.sources.http.set_platform_cookie("beike", "lianjia_token=2.00test_cookie");
-    let (plan_ck, w0_ck) =
-        svc.sources
-            .plan_sources_for_channel(&cfg, "core_first", Some(&fz), "sale");
-    assert_eq!(w0_ck, 2);
-    assert_eq!(&plan_ck[..2], &["beike", "xingfuli"]);
-    assert_eq!(plan_ck[2], "fang");
+    let plan_ck = svc
+        .sources
+        .plan_sources(&cfg, "core_first", Some(&fz));
+    assert_eq!(plan_ck.initial_wave_len, 2);
+    assert_eq!(&plan_ck.sources[..2], &["beike", "xingfuli"]);
+    assert_eq!(plan_ck.sources[2], "fang");
 
     let mut comm = make_comm();
     comm.min_area = None;
     comm.max_area = None;
     comm.room_counts = vec![];
 
-    // Case A: Beike (2) + Xingfuli (2) = 4 >= 3 -> merges BOTH core sources and DOES NOT pull Fang supplement!
     let mut pool_core_ok = RawSourcePool::default();
     let mut b1 = make_sale("bk_1", "中海寰宇天下", "贝壳1", 89.0, 155.0, 17415.0, "3室2厅");
     b1.source = "beike_esf".into();
@@ -1096,7 +1067,6 @@ fn test_core_first_beike_xingfuli_with_supplement_fallback() {
     assert_eq!(assembled_a.sale.sources_used, vec!["beike", "xingfuli"]);
     assert_eq!(assembled_a.sale.listings.len(), 4);
 
-    // Case B: Core tier only has 1 listing (< min_samples=3) -> automatically pulls Fang supplement!
     let mut pool_deficit = RawSourcePool::default();
     pool_deficit.sales.insert(
         ("beike".into(), "fz".into(), "中海寰宇".into(), "all".into()),
@@ -1128,7 +1098,6 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
     use std::thread;
     use tiny_http::{Header, Response, Server, StatusCode};
 
-    // 1. SemVer & SHA256SUMS parsing
     assert_eq!(normalize_version("v0.2.3").unwrap(), "0.2.3");
     assert_eq!(parse_semver("1.12.0").unwrap(), (1, 12, 0));
     assert!(parse_semver("01.2.3").is_err());
@@ -1146,7 +1115,6 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
         Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
     );
 
-    // Prepare mock payload bytes and real SHA-256 hash
     let dir = tempdir().unwrap();
     let payload_bytes = b"MZ-FAKE-HOME-VIEWER-v9.9.9-BINARY-PAYLOAD-FOR-TEST".to_vec();
     let payload_tmp = dir.path().join("payload.bin");
@@ -1161,7 +1129,6 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
         _ => "HomeViewer_9.9.9_windows-x64-portable.exe",
     };
 
-    // Start local mock GitHub Releases HTTP server
     let server = Server::http("127.0.0.1:0").unwrap();
     let addr = server.server_addr().to_ip().unwrap();
     let base_url = format!("http://{addr}");
@@ -1250,18 +1217,15 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
         exe_path: dir.path().join("home-viewer.exe"),
     };
 
-    // 2. 404 (no published release yet) -> clean up_to_date without error
     let m404 = UpdateManager::with_api_url(paths.clone(), format!("{base_url}/releases/404"), true);
     let st404 = m404.check().unwrap();
     assert_eq!(st404.state, "up_to_date");
     assert!(st404.error.is_none());
 
-    // 3. Same version -> up_to_date
     let msame = UpdateManager::with_api_url(paths.clone(), format!("{base_url}/releases/same"), true);
     let stsame = msame.check().unwrap();
     assert_eq!(stsame.state, "up_to_date");
 
-    // 4. Newer version + valid SHA-256 download
     let mnew = UpdateManager::with_api_url(paths.clone(), format!("{base_url}/releases/newer"), true);
     let st_chk = mnew.check().unwrap();
     assert_eq!(st_chk.latest_version.as_deref(), Some("9.9.9"));
@@ -1273,14 +1237,12 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
     assert!(st_dl.sha256_verified);
     assert_eq!(st_dl.downloaded_bytes, payload_bytes.len() as u64);
 
-    // 5. Tampered SHA-256 -> fails cleanly & removes partial file
     let mbad = UpdateManager::with_api_url(paths.clone(), format!("{base_url}/releases/tampered"), true);
     let _ = mbad.check().unwrap();
     let err = mbad.download().unwrap_err();
     assert!(err.to_string().contains("SHA-256"));
     assert_eq!(mbad.status().state, "error");
 
-    // 6. Self-replace helper swaps target exe atomically & cleans backup
     let target_exe = dir.path().join("fake-home-viewer.exe");
     fs::write(&target_exe, b"OLD_V010_BINARY").unwrap();
     let started_file = dir.path().join("helper.started");
@@ -1298,7 +1260,96 @@ fn test_app_updater_check_download_sha256_and_apply_helper() {
     assert_eq!(fs::read(&target_exe).unwrap(), payload_bytes);
     assert!(!target_exe.with_extension("exe.bak").exists());
 
-    // Stop mock server cleanly
     let _ = reqwest::blocking::get(format!("{base_url}/stop"));
     let _ = srv_handle.join();
+}
+
+#[test]
+fn test_streaming_group_order_and_incremental_run_progress() {
+    use home_viewer_lib::service::group_communities_for_streaming;
+
+    let mut c1 = make_comm();
+    c1.id = Some(1);
+    c1.display_name = "中海寰宇 · 1室".into();
+    c1.search_keyword = "中海寰宇".into();
+
+    let mut c2 = make_comm();
+    c2.id = Some(2);
+    c2.display_name = "融侨外滩".into();
+    c2.search_keyword = "融侨外滩".into();
+
+    let mut c3 = make_comm();
+    c3.id = Some(3);
+    c3.display_name = "中海寰宇 · 住宅".into();
+    c3.search_keyword = "中海寰宇".into();
+
+    let groups = group_communities_for_streaming(&[c1, c2, c3]);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].len(), 2);
+    assert_eq!(groups[0][0].display_name, "中海寰宇 · 1室");
+    assert_eq!(groups[0][1].display_name, "中海寰宇 · 住宅");
+    assert_eq!(groups[1].len(), 1);
+    assert_eq!(groups[1][0].display_name, "融侨外滩");
+
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path().join("stream.db")).unwrap();
+    let run_id = db.start_sync_run("desktop", 3).unwrap();
+    db.update_sync_run_progress(run_id, 2, 0).unwrap();
+    let runs = db.list_sync_runs(5).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "running");
+    assert_eq!(runs[0].succeeded, 2);
+    assert_eq!(runs[0].failed, 0);
+    assert!(runs[0].summary.get("heartbeat_at").and_then(|v| v.as_str()).is_some());
+}
+
+#[test]
+fn test_recover_interrupted_sync_runs_and_logging() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("recover.db");
+    let paths = AppPaths {
+        root_dir: dir.path().to_path_buf(),
+        data_dir: dir.path().to_path_buf(),
+        db_path: db_path.clone(),
+        log_dir: dir.path().join("logs"),
+        frontend_dir: dir.path().join("frontend"),
+        exe_path: dir.path().join("home-viewer.exe"),
+    };
+    let db = Database::open(&db_path).unwrap();
+
+    let id_desk = db.start_sync_run("desktop", 103).unwrap();
+    let id_sched_fresh = db.start_sync_run("scheduled", 103).unwrap();
+    let id_sched_stale = db.start_sync_run("scheduled", 103).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE sync_runs SET started_at = '2026-01-01 00:00:00', summary_json = '{}' WHERE id = ?1",
+            rusqlite::params![id_sched_stale],
+        )
+        .unwrap();
+    }
+
+    let svc = HomeViewerService::from_db(db, paths.clone());
+    let rec_cli = svc
+        .recover_stale_sync_runs(home_viewer_lib::db::SyncRecoveryPolicy::StaleOnly)
+        .unwrap();
+    assert_eq!(rec_cli, vec![id_sched_stale]);
+
+    let rec_desk = svc
+        .recover_stale_sync_runs(home_viewer_lib::db::SyncRecoveryPolicy::InterruptInteractiveAndStale)
+        .unwrap();
+    assert_eq!(rec_desk, vec![id_desk]);
+
+    let runs = svc.db.list_sync_runs(10).unwrap();
+    let by_id = |id: i64| runs.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(by_id(id_sched_stale).status, "interrupted");
+    assert!(by_id(id_sched_stale).finished_at.is_some());
+    assert_eq!(by_id(id_desk).status, "interrupted");
+    assert!(by_id(id_desk).finished_at.is_some());
+    assert_eq!(by_id(id_sched_fresh).status, "running");
+    assert!(by_id(id_sched_fresh).finished_at.is_none());
+
+    let log_txt = std::fs::read_to_string(paths.daily_log_path()).unwrap();
+    assert!(log_txt.contains("Recovered 1 interrupted sync run(s)"));
+    assert!(log_txt.contains(&format!("#{id_desk}")));
 }

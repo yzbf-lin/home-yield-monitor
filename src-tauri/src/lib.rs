@@ -11,6 +11,7 @@ pub mod http_client;
 pub mod http_server;
 pub mod lianjia;
 pub mod models;
+pub(crate) mod parse_util;
 pub mod presets;
 pub mod scheduler;
 pub mod service;
@@ -26,51 +27,20 @@ use crate::scheduler::{
     get_windows_task_status, install_windows_task, read_recent_logs, trigger_windows_task_now,
     uninstall_windows_task,
 };
-use crate::service::{AddCommunityInput, BatchAddItem, HomeViewerService, SyncCoordinator};
-use crate::shortcuts::{
-    get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
+use crate::service::{
+    parse_batch_add_items, AddCommunityInput, HomeViewerService, SyncCoordinator,
 };
+use crate::shortcuts::{get_desktop_status, manage_desktop_shortcut_action};
 use crate::update::UpdateManager;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tauri::{Manager, State, Theme};
 
-pub struct AppState {
-    pub service: Arc<HomeViewerService>,
-    pub coordinator: Arc<SyncCoordinator>,
-    pub updater: Arc<UpdateManager>,
-    pub paths: AppPaths,
-}
-
-fn parse_opt_f64(v: Option<&Value>) -> Option<f64> {
-    match v {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-fn parse_str_vec(v: Option<&Value>) -> Option<Vec<String>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect(),
-    )
-}
-
-fn parse_int_vec(v: Option<&Value>) -> Option<Vec<i32>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| {
-                x.as_i64()
-                    .map(|n| n as i32)
-                    .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
-            })
-            .collect(),
-    )
+struct AppState {
+    service: Arc<HomeViewerService>,
+    coordinator: Arc<SyncCoordinator>,
+    updater: Arc<UpdateManager>,
+    paths: AppPaths,
 }
 
 #[tauri::command]
@@ -158,26 +128,7 @@ async fn batch_add_communities(
             .get("sync_now")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let raw_items = payload
-            .get("items")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut items: Vec<BatchAddItem> = Vec::new();
-        for it in raw_items {
-            if let Ok(parsed) = serde_json::from_value::<BatchAddItem>(it.clone()) {
-                items.push(parsed);
-            } else if let Some(s) = it.as_str() {
-                items.push(BatchAddItem {
-                    display_name: s.to_string(),
-                    district: String::new(),
-                    search_keyword: String::new(),
-                    fang_newcode: String::new(),
-                    property_segment: String::new(),
-                    notes: String::new(),
-                });
-            }
-        }
+        let items = parse_batch_add_items(&payload);
         let mut res = svc
             .batch_add_communities(&city, &default_district, items, &default_segment)
             .map_err(|e| e.to_string())?;
@@ -259,30 +210,7 @@ async fn add_community(state: State<'_, AppState>, payload: Value) -> Result<Val
     let svc = Arc::clone(&state.service);
     let coord = Arc::clone(&state.coordinator);
     tauri::async_runtime::spawn_blocking(move || {
-        let input = AddCommunityInput {
-            city: payload.get("city").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            display_name: payload.get("display_name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            district: payload.get("district").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            search_keyword: payload.get("search_keyword").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            fang_newcode: payload.get("fang_newcode").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            source_preference: payload.get("source_preference").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            match_keywords: parse_str_vec(payload.get("match_keywords")),
-            exclude_keywords: parse_str_vec(payload.get("exclude_keywords")),
-            property_segment: payload.get("property_segment").and_then(|v| v.as_str()).unwrap_or("all").to_string(),
-            min_area: parse_opt_f64(payload.get("min_area")),
-            max_area: parse_opt_f64(payload.get("max_area")),
-            room_counts: parse_int_vec(payload.get("room_counts")),
-            title_include_keywords: parse_str_vec(payload.get("title_include_keywords")),
-            title_exclude_keywords: parse_str_vec(payload.get("title_exclude_keywords")),
-            dedup_similar: payload.get("dedup_similar").and_then(|v| v.as_bool()).unwrap_or(true),
-            sale_discount_pct: parse_opt_f64(payload.get("sale_discount_pct")),
-            vacancy_months: parse_opt_f64(payload.get("vacancy_months")),
-            annual_holding_cost_sqm: parse_opt_f64(payload.get("annual_holding_cost_sqm")),
-            tx_cost_pct: parse_opt_f64(payload.get("tx_cost_pct")),
-            notes: payload.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            auto_discover: payload.get("auto_discover").and_then(|v| v.as_bool()).unwrap_or(true),
-            sync_now: false,
-        };
+        let input = AddCommunityInput::from_json(&payload);
         let want_sync = payload.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
         let mut res = svc.add_community(input).map_err(|e| e.to_string())?;
         if want_sync {
@@ -311,26 +239,8 @@ async fn update_community(
 ) -> Result<Value, String> {
     let svc = Arc::clone(&state.service);
     tauri::async_runtime::spawn_blocking(move || {
-        let need_recalc = [
-            "sale_discount_pct",
-            "vacancy_months",
-            "annual_holding_cost_sqm",
-            "tx_cost_pct",
-        ]
-        .iter()
-        .any(|k| fields.contains_key(*k));
-
-        let updated = svc
-            .db
-            .update_community(community_id, &fields)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "小区不存在".to_string())?;
-        let recalc = if need_recalc {
-            svc.recalculate_net_yield_history(community_id).unwrap_or(0)
-        } else {
-            0
-        };
-        Ok(json!({ "community": updated, "recalculated_snapshots": recalc }))
+        svc.update_community_and_recalc(community_id, &Value::Object(fields))
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -511,25 +421,7 @@ async fn manage_desktop_shortcut(
     payload: Value,
 ) -> Result<Value, String> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("install");
-        let res = match action {
-            "install" => install_desktop_shortcuts(
-                &paths,
-                payload.get("workspace").and_then(|v| v.as_bool()).unwrap_or(true),
-                payload.get("start_menu").and_then(|v| v.as_bool()).unwrap_or(false),
-                payload.get("desktop").and_then(|v| v.as_bool()).unwrap_or(false),
-            ),
-            "uninstall" => uninstall_desktop_shortcuts(
-                &paths,
-                payload.get("workspace").and_then(|v| v.as_bool()).unwrap_or(false),
-                payload.get("start_menu").and_then(|v| v.as_bool()).unwrap_or(true),
-                payload.get("desktop").and_then(|v| v.as_bool()).unwrap_or(true),
-            ),
-            other => return Err(format!("不支持的动作: {other}")),
-        };
-        Ok(res)
-    })
+    tauri::async_runtime::spawn_blocking(move || manage_desktop_shortcut_action(&paths, &payload))
     .await
     .map_err(|e| e.to_string())?
 }
@@ -703,6 +595,17 @@ pub fn run_desktop_app(paths: AppPaths) {
         HomeViewerService::new(paths.clone()).expect("failed to initialize HomeViewerService"),
     );
     let _ = service.ensure_default_watchlist();
+    if let Ok(recovered) =
+        service.recover_stale_sync_runs(crate::db::SyncRecoveryPolicy::InterruptInteractiveAndStale)
+    {
+        if !recovered.is_empty() {
+            println!(
+                "[home-viewer] Recovered {} interrupted sync run(s): {:?}",
+                recovered.len(),
+                recovered
+            );
+        }
+    }
     let comm_count = service.db.list_communities(false).map(|v| v.len()).unwrap_or(0);
     println!("[home-viewer] Desktop mode started (Tauri v2 frameless WebView2)");
     println!("[home-viewer] Database: {}", paths.db_path.display());
@@ -710,9 +613,6 @@ pub fn run_desktop_app(paths: AppPaths) {
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
     let updater = UpdateManager::new(paths.clone());
-
-    let startup_svc = Arc::clone(&service);
-    let startup_coord = Arc::clone(&coordinator);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -722,12 +622,6 @@ pub fn run_desktop_app(paths: AppPaths) {
             paths,
         })
         .setup(move |app| {
-            // Trigger silent non-blocking startup catch-up if today's data is missing
-            std::thread::spawn(move || {
-                if startup_svc.needs_today_sync().unwrap_or(false) {
-                    startup_coord.start_async(None, false, "desktop_startup");
-                }
-            });
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_focus();
             }

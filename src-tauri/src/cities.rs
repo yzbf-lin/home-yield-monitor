@@ -1,7 +1,7 @@
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 const CITIES_JSON: &str = include_str!("../data/cities.json");
 
@@ -21,14 +21,14 @@ pub struct CityInfo {
 }
 
 impl CityInfo {
-    pub fn effective_anjuke_code(&self) -> &str {
+    pub(crate) fn effective_anjuke_code(&self) -> &str {
         self.anjuke_code
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.fang_code)
     }
 
-    pub fn supports_source(&self, source_id: &str) -> bool {
+    pub(crate) fn supports_source(&self, source_id: &str) -> bool {
         match source_id {
             "fang" => !self.fang_code.is_empty(),
             "xingfuli" => !self.fang_code.is_empty(),
@@ -39,16 +39,6 @@ impl CityInfo {
             "wuba" => !self.fang_code.is_empty(),
             _ => false,
         }
-    }
-
-    pub fn supported_sources(&self) -> Vec<&'static str> {
-        let mut out = Vec::with_capacity(7);
-        for id in ["beike", "xingfuli", "fang", "917fc", "5i5j", "anjuke", "wuba"] {
-            if self.supports_source(id) {
-                out.push(id);
-            }
-        }
-        out
     }
 }
 
@@ -67,7 +57,7 @@ struct RawCity {
     anjuke_code: Option<String>,
 }
 
-static CITY_REGISTRY: Lazy<HashMap<String, CityInfo>> = Lazy::new(|| {
+static CITY_REGISTRY: LazyLock<HashMap<String, CityInfo>> = LazyLock::new(|| {
     let raw: HashMap<String, RawCity> =
         serde_json::from_str(CITIES_JSON).expect("embedded cities.json must be valid");
     raw.into_iter()
@@ -94,11 +84,12 @@ pub fn count_cities_for_source(source_id: &str) -> usize {
         .count()
 }
 
-static RE_PROV_PREFIX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[\p{Han}]{2,6}?(?:省|自治区)").unwrap());
-static RE_CITY_SUFFIX: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:市|地区|自治州)$").unwrap());
+static RE_PROV_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{Han}]{2,6}?(?:省|自治区)").unwrap());
+static RE_CITY_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:市|地区|自治州)$").unwrap());
 
-pub fn normalize_city_query(raw: &str) -> String {
+fn normalize_city_query(raw: &str) -> String {
     let s = raw.trim();
     let s = RE_PROV_PREFIX.replace(s, "");
     let s = RE_CITY_SUFFIX.replace(&s, "");
@@ -128,7 +119,7 @@ pub fn resolve_city(query: &str) -> Option<CityInfo> {
     }
 
     let mut keys: Vec<&String> = reg.keys().collect();
-    keys.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    keys.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
     for name in keys {
         if name.chars().count() >= 2 && raw.contains(name.as_str()) {
             return reg.get(name).cloned();
