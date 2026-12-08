@@ -1,7 +1,7 @@
 use crate::cities::CityInfo;
 use crate::http_client::PoliteHttpClient;
 use crate::models::LianjiaSupplyInfo;
-use crate::parse_util::percent_encode_utf8;
+use crate::parse_util::{json_id, percent_encode_utf8};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ pub(crate) struct LianjiaCollector {
 }
 
 impl LianjiaCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self { http }
     }
 
@@ -65,12 +65,8 @@ impl LianjiaCollector {
                 }
             }
             if info.community_id.is_empty() {
-                if let Some(cid) = top.get("communityId") {
-                    info.community_id = match cid {
-                        Value::String(s) => s.clone(),
-                        Value::Number(n) => n.to_string(),
-                        _ => String::new(),
-                    };
+                if let Some(cid) = json_id(top, "communityId") {
+                    info.community_id = cid;
                 }
             }
             if let Some(cnt) = top.get("count").and_then(|v| v.as_i64()) {
@@ -90,7 +86,7 @@ impl LianjiaCollector {
         }
     }
 
-    pub fn fetch_supply_info(
+    pub(crate) fn fetch_supply_info(
         &self,
         city_info: Option<&CityInfo>,
         keyword: &str,

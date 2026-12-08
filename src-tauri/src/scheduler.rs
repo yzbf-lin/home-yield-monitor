@@ -1,15 +1,10 @@
 use crate::config::{AppPaths, DEFAULT_SCHEDULE_TIME, TASK_NAME};
+#[cfg(target_os = "windows")]
+use crate::shortcuts::{ps_single_quote, run_powershell};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::fs;
-use std::process::Command;
 use std::sync::LazyLock;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 static RE_HHMM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([01]?\d|2[0-3]):([0-5]\d)$").unwrap());
@@ -24,27 +19,12 @@ fn validate_hhmm(time_str: &str) -> Result<String, String> {
     Ok(format!("{h:02}:{m:02}"))
 }
 
+#[cfg(target_os = "windows")]
 fn run_ps(script: &str) -> Result<(bool, String, String), String> {
-    let mut cmd = Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let out = cmd.output().map_err(|e| format!("无法执行 PowerShell: {e}"))?;
+    let out = run_powershell(script).map_err(|e| format!("无法执行 PowerShell: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     Ok((out.status.success(), stdout, stderr))
-}
-
-fn ps_escape(s: &str) -> String {
-    s.replace('\'', "''")
 }
 
 pub fn install_windows_task(
@@ -57,28 +37,32 @@ pub fn install_windows_task(
         Err(e) => return json!({"ok": false, "installed": false, "error": e}),
     };
 
-    if !cfg!(target_os = "windows") {
-        return json!({"ok": false, "error": "Windows 计划任务仅支持 Windows 系统"});
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (paths, hhmm, include_logon_catchup);
+        json!({"ok": false, "error": "Windows 计划任务仅支持 Windows 系统"})
     }
 
-    let _ = fs::create_dir_all(&paths.log_dir);
-    let exe = paths.preferred_launch_exe();
-    let ps_exe = ps_escape(&exe.to_string_lossy());
-    let ps_cwd = ps_escape(&paths.root_dir.to_string_lossy());
-    let ps_task = ps_escape(TASK_NAME);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = fs::create_dir_all(&paths.log_dir);
+        let exe = paths.preferred_launch_exe();
+        let ps_exe = ps_single_quote(&exe.to_string_lossy());
+        let ps_cwd = ps_single_quote(&paths.root_dir.to_string_lossy());
+        let ps_task = ps_single_quote(TASK_NAME);
 
-    let triggers_ps = if include_logon_catchup {
-        format!(
-            "$t1 = New-ScheduledTaskTrigger -Daily -At '{hhmm}'; $t2 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; $triggers = @($t1, $t2);"
-        )
-    } else {
-        format!("$t1 = New-ScheduledTaskTrigger -Daily -At '{hhmm}'; $triggers = @($t1);")
-    };
+        let triggers_ps = if include_logon_catchup {
+            format!(
+                "$t1 = New-ScheduledTaskTrigger -Daily -At '{hhmm}'; $t2 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; $triggers = @($t1, $t2);"
+            )
+        } else {
+            format!("$t1 = New-ScheduledTaskTrigger -Daily -At '{hhmm}'; $triggers = @($t1);")
+        };
 
-    let ps_cmd = format!(
-        r#"
+        let ps_cmd = format!(
+            r#"
 $ErrorActionPreference = 'Stop'
-$action = New-ScheduledTaskAction -Execute '{ps_exe}' -Argument '--sync-silent' -WorkingDirectory '{ps_cwd}'
+$action = New-ScheduledTaskAction -Execute {ps_exe} -Argument '--sync-silent' -WorkingDirectory {ps_cwd}
 {triggers_ps}
 $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
@@ -88,78 +72,89 @@ $settings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
     -Hidden
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName '{ps_task}' -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description 'Home Viewer (Native Rust) 每日无感采集小区租售比数据' -Force | Out-Null
+Register-ScheduledTask -TaskName {ps_task} -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Description 'Home Viewer (Native Rust) 每日无感采集小区租售比数据' -Force | Out-Null
 Write-Output 'INSTALLED_OK'
 "#
-    );
+        );
 
-    match run_ps(&ps_cmd) {
-        Ok((true, stdout, _)) if stdout.contains("INSTALLED_OK") => {
-            let mut status = get_windows_task_status(paths);
-            if let Some(obj) = status.as_object_mut() {
-                obj.insert("ok".into(), json!(true));
-                obj.insert(
-                    "message".into(),
-                    json!(format!("已配置每日 {hhmm} 原生无感后台更新任务（零 Python，含休眠补跑）")),
-                );
+        match run_ps(&ps_cmd) {
+            Ok((true, stdout, _)) if stdout.contains("INSTALLED_OK") => {
+                let mut status = get_windows_task_status(paths);
+                if let Some(obj) = status.as_object_mut() {
+                    obj.insert("ok".into(), json!(true));
+                    obj.insert(
+                        "message".into(),
+                        json!(format!("已配置每日 {hhmm} 原生无感后台更新任务（零 Python，含休眠补跑）")),
+                    );
+                }
+                status
             }
-            status
+            Ok((_, stdout, stderr)) => json!({
+                "ok": false,
+                "installed": false,
+                "task_name": TASK_NAME,
+                "error": format!("{} {}", stderr.trim(), stdout.trim()).trim().to_string(),
+            }),
+            Err(e) => json!({
+                "ok": false,
+                "installed": false,
+                "task_name": TASK_NAME,
+                "error": e,
+            }),
         }
-        Ok((_, stdout, stderr)) => json!({
-            "ok": false,
-            "installed": false,
-            "task_name": TASK_NAME,
-            "error": format!("{} {}", stderr.trim(), stdout.trim()).trim().to_string(),
-        }),
-        Err(e) => json!({
-            "ok": false,
-            "installed": false,
-            "task_name": TASK_NAME,
-            "error": e,
-        }),
     }
 }
 
 pub fn uninstall_windows_task() -> Value {
-    if !cfg!(target_os = "windows") {
-        return json!({"ok": false, "error": "仅支持 Windows"});
+    #[cfg(not(target_os = "windows"))]
+    {
+        json!({"ok": false, "error": "仅支持 Windows"})
     }
-    let ps_task = ps_escape(TASK_NAME);
-    let script = format!(
-        "Unregister-ScheduledTask -TaskName '{ps_task}' -Confirm:$false -ErrorAction SilentlyContinue; Write-Output 'DONE'"
-    );
-    let ok = run_ps(&script).map(|(s, _, _)| s).unwrap_or(false);
-    json!({
-        "ok": ok,
-        "installed": false,
-        "task_name": TASK_NAME,
-        "message": format!("已移除计划任务 {TASK_NAME}"),
-    })
+
+    #[cfg(target_os = "windows")]
+    {
+        let ps_task = ps_single_quote(TASK_NAME);
+        let script = format!(
+            "Unregister-ScheduledTask -TaskName {ps_task} -Confirm:$false -ErrorAction SilentlyContinue; Write-Output 'DONE'"
+        );
+        let ok = run_ps(&script).map(|(s, _, _)| s).unwrap_or(false);
+        json!({
+            "ok": ok,
+            "installed": false,
+            "task_name": TASK_NAME,
+            "message": format!("已移除计划任务 {TASK_NAME}"),
+        })
+    }
 }
 
 pub fn trigger_windows_task_now() -> Value {
-    if !cfg!(target_os = "windows") {
-        return json!({"ok": false, "error": "仅支持 Windows"});
+    #[cfg(not(target_os = "windows"))]
+    {
+        json!({"ok": false, "error": "仅支持 Windows"})
     }
-    let ps_task = ps_escape(TASK_NAME);
-    let script = format!("Start-ScheduledTask -TaskName '{ps_task}'; Write-Output 'STARTED'");
-    match run_ps(&script) {
-        Ok((true, stdout, _)) if stdout.contains("STARTED") => json!({
-            "ok": true,
-            "message": "已在后台无感触发原生采集任务",
-        }),
-        Ok((_, stdout, stderr)) => json!({
-            "ok": false,
-            "message": format!("{} {}", stderr.trim(), stdout.trim()).trim().to_string(),
-        }),
-        Err(e) => json!({"ok": false, "message": e}),
+
+    #[cfg(target_os = "windows")]
+    {
+        let ps_task = ps_single_quote(TASK_NAME);
+        let script = format!("Start-ScheduledTask -TaskName {ps_task}; Write-Output 'STARTED'");
+        match run_ps(&script) {
+            Ok((true, stdout, _)) if stdout.contains("STARTED") => json!({
+                "ok": true,
+                "message": "已在后台无感触发原生采集任务",
+            }),
+            Ok((_, stdout, stderr)) => json!({
+                "ok": false,
+                "message": format!("{} {}", stderr.trim(), stdout.trim()).trim().to_string(),
+            }),
+            Err(e) => json!({"ok": false, "message": e}),
+        }
     }
 }
 
 pub fn get_windows_task_status(paths: &AppPaths) -> Value {
     let exe = paths.preferred_launch_exe();
     let log_path = paths.daily_log_path();
-    let mut base = json!({
+    let base = json!({
         "supported": cfg!(target_os = "windows"),
         "installed": false,
         "task_name": TASK_NAME,
@@ -173,19 +168,23 @@ pub fn get_windows_task_status(paths: &AppPaths) -> Value {
         "log_path": log_path.to_string_lossy().to_string(),
     });
 
-    if !cfg!(target_os = "windows") {
-        return base;
+    #[cfg(not(target_os = "windows"))]
+    {
+        base
     }
 
-    let ps_task = ps_escape(TASK_NAME);
-    let ps_cmd = format!(
-        r#"
-$t = Get-ScheduledTask -TaskName '{ps_task}' -ErrorAction SilentlyContinue
+    #[cfg(target_os = "windows")]
+    {
+        let mut base = base;
+        let ps_task = ps_single_quote(TASK_NAME);
+        let ps_cmd = format!(
+            r#"
+$t = Get-ScheduledTask -TaskName {ps_task} -ErrorAction SilentlyContinue
 if (-not $t) {{
     @{{ installed = $false }} | ConvertTo-Json -Compress
     exit 0
 }}
-$info = Get-ScheduledTaskInfo -TaskName '{ps_task}' -ErrorAction SilentlyContinue
+$info = Get-ScheduledTaskInfo -TaskName {ps_task} -ErrorAction SilentlyContinue
 $dailyTime = ''
 foreach ($tr in $t.Triggers) {{
     if ($tr.StartBoundary) {{
@@ -207,24 +206,48 @@ $actArg = if ($t.Actions.Count -gt 0) {{ [string]$t.Actions[0].Arguments }} else
     action_arguments = $actArg
 }} | ConvertTo-Json -Compress
 "#
-    );
+        );
 
-    if let Ok((true, stdout, _)) = run_ps(&ps_cmd) {
-        if let Some(json_line) = stdout
-            .lines()
-            .map(|l| l.trim())
-            .rfind(|l| l.starts_with('{'))
-        {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json_line) {
-                if let Some(base_map) = base.as_object_mut() {
-                    for (k, v) in map {
-                        base_map.insert(k, v);
+        if let Ok((true, stdout, _)) = run_ps(&ps_cmd) {
+            if let Some(json_line) = stdout
+                .lines()
+                .map(|l| l.trim())
+                .rfind(|l| l.starts_with('{'))
+            {
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json_line) {
+                    if let Some(base_map) = base.as_object_mut() {
+                        for (k, v) in map {
+                            base_map.insert(k, v);
+                        }
                     }
                 }
             }
         }
+        base
     }
-    base
+}
+
+pub(crate) fn manage_schedule_action(paths: &AppPaths, payload: &Value) -> Result<Value, String> {
+    let action = payload
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("install");
+    match action {
+        "install" => Ok(install_windows_task(
+            paths,
+            payload
+                .get("time")
+                .and_then(|v| v.as_str())
+                .unwrap_or(DEFAULT_SCHEDULE_TIME),
+            payload
+                .get("include_logon_catchup")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+        )),
+        "uninstall" => Ok(uninstall_windows_task()),
+        "run-now" => Ok(trigger_windows_task_now()),
+        other => Err(format!("不支持的定时任务动作: {other}")),
+    }
 }
 
 pub fn read_recent_logs(paths: &AppPaths, max_lines: usize) -> String {

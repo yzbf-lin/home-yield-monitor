@@ -3,7 +3,8 @@ use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
 use crate::parse_util::{
-    abs_url, extract_balanced_json_after, parse_comma_float, percent_encode_utf8, RE_AREA, RE_ROOMS,
+    abs_url, extract_balanced_json_after, json_id, parse_comma_float, percent_encode_utf8, RE_AREA,
+    RE_ROOMS,
 };
 use regex::Regex;
 use serde_json::{json, Value};
@@ -37,20 +38,6 @@ fn seed_city_ids() -> HashMap<String, i64> {
         m.insert(k.to_string(), v);
     }
     m
-}
-
-fn json_non_empty_id(obj: &Value, key: &str) -> Option<String> {
-    let val = obj.get(key)?;
-    let s = match val {
-        Value::String(s) => s.trim().to_string(),
-        Value::Number(n) => n.to_string(),
-        _ => String::new(),
-    };
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
 }
 
 fn normalize_xingfuli_sale_url(raw_url: &str) -> String {
@@ -96,8 +83,8 @@ pub fn parse_xingfuli_sale_json(
 
     for it in items {
         let raw_url = it.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let gid = json_non_empty_id(it, "group_id")
-            .or_else(|| json_non_empty_id(it, "id"))
+        let gid = json_id(it, "group_id")
+            .or_else(|| json_id(it, "id"))
             .unwrap_or_else(|| raw_url.to_string());
         if gid.is_empty() {
             continue;
@@ -245,17 +232,9 @@ pub fn parse_xingfuli_rent_json(
     let mut records = Vec::new();
 
     for it in items {
-        let rid = it
-            .get("id")
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        if rid.is_empty() {
+        let Some(rid) = json_id(it, "id") else {
             continue;
-        }
+        };
         let lid = format!("xfl_r_{rid}");
         if !seen.insert(lid.clone()) {
             continue;
@@ -594,15 +573,10 @@ impl XingfuliCollector {
         let mut seen_ids = HashSet::new();
 
         for item in arr {
-            let id = item
-                .get("id")
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    Value::Number(n) => n.to_string(),
-                    _ => String::new(),
-                })
-                .unwrap_or_default();
-            if id.is_empty() || !seen_ids.insert(id.clone()) {
+            let Some(id) = json_id(item, "id") else {
+                continue;
+            };
+            if !seen_ids.insert(id.clone()) {
                 continue;
             }
             let recall_type = item
@@ -659,10 +633,14 @@ impl XingfuliCollector {
         }
     }
 
-    pub(crate) fn fetch_sale_listings(
+    fn fetch_paginated_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
+        meta_source: &str,
+        page_size: usize,
+        make_url: impl Fn(i64, &str, usize) -> String,
+        parse_page: impl Fn(&Value, &str) -> (Vec<ListingRecord>, i64, bool),
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
         if self.is_blocked() {
             return Err(HttpError::Blocked("xingfuli circuit breaker open".into()));
@@ -682,18 +660,15 @@ impl XingfuliCollector {
 
         for (nid, comm_name, _, _, _) in nids.iter().take(MAX_SPLIT_NEIGHBORHOODS) {
             for page in 0..2 {
-                let offset = page * 30;
-                let url = format!(
-                    "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type=2&channel_id={XFL_CHANNEL_SALE}&neighborhood_id={nid}&offset={offset}&count=30"
-                );
+                let offset = page * page_size;
+                let url = make_url(city_id, nid, offset);
                 match self.http.get(&url, true) {
                     Ok(resp) => {
                         pages_fetched += 1;
                         let Ok(payload) = serde_json::from_str::<Value>(&resp.text) else {
                             break;
                         };
-                        let (items, tot, has_more) =
-                            parse_xingfuli_sale_json(&payload, comm_name);
+                        let (items, tot, has_more) = parse_page(&payload, comm_name);
                         if page == 0 {
                             total_reported += tot;
                         }
@@ -723,7 +698,7 @@ impl XingfuliCollector {
         }
 
         let meta = json!({
-            "source": "m.xflapp.com/api/search(sale)",
+            "source": meta_source,
             "city_id": city_id,
             "matched_nids": nids.len().min(MAX_SPLIT_NEIGHBORHOODS),
             "pages_fetched": pages_fetched,
@@ -733,78 +708,42 @@ impl XingfuliCollector {
         Ok((dedup, meta))
     }
 
+    pub(crate) fn fetch_sale_listings(
+        &self,
+        city_code: &str,
+        search_keyword: &str,
+    ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
+        self.fetch_paginated_listings(
+            city_code,
+            search_keyword,
+            "m.xflapp.com/api/search(sale)",
+            30,
+            |city_id, nid, offset| {
+                format!(
+                    "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type=2&channel_id={XFL_CHANNEL_SALE}&neighborhood_id={nid}&offset={offset}&count=30"
+                )
+            },
+            parse_xingfuli_sale_json,
+        )
+    }
+
     pub(crate) fn fetch_rent_listings(
         &self,
         city_code: &str,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        if self.is_blocked() {
-            return Err(HttpError::Blocked("xingfuli circuit breaker open".into()));
-        }
-        let Some(city_id) = self.resolve_city_id(city_code)? else {
-            return Ok((Vec::new(), json!({"source": "m.xflapp.com", "skipped": "city_unresolved"})));
-        };
-        let nids = self.suggest_neighborhoods(city_id, search_keyword)?;
-        if nids.is_empty() {
-            return Ok((Vec::new(), json!({"source": "m.xflapp.com/search", "city_id": city_id, "matched_nids": 0})));
-        }
-
-        let mut seen = HashSet::new();
-        let mut dedup = Vec::new();
-        let mut pages_fetched = 0usize;
-        let mut total_reported = 0i64;
-
-        for (nid, comm_name, _, _, _) in nids.iter().take(MAX_SPLIT_NEIGHBORHOODS) {
-            for page in 0..2 {
-                let offset = page * 20;
-                let url = format!(
+        self.fetch_paginated_listings(
+            city_code,
+            search_keyword,
+            "m.xflapp.com/api/search(rent)",
+            20,
+            |city_id, nid, offset| {
+                format!(
                     "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type=3&channel_id={XFL_CHANNEL_RENT}&neighborhood_id={nid}&rental_type=1&offset={offset}&count=20"
-                );
-                match self.http.get(&url, true) {
-                    Ok(resp) => {
-                        pages_fetched += 1;
-                        let Ok(payload) = serde_json::from_str::<Value>(&resp.text) else {
-                            break;
-                        };
-                        let (items, tot, has_more) =
-                            parse_xingfuli_rent_json(&payload, city_code, comm_name);
-                        if page == 0 {
-                            total_reported += tot;
-                        }
-                        let mut added = 0usize;
-                        for rec in items {
-                            if seen.insert(rec.source_listing_id.clone()) {
-                                dedup.push(rec);
-                                added += 1;
-                            }
-                        }
-                        if added == 0 || !has_more {
-                            break;
-                        }
-                    }
-                    Err(HttpError::Blocked(msg)) => {
-                        self.blocked.store(true, Ordering::Relaxed);
-                        return Err(HttpError::Blocked(msg));
-                    }
-                    Err(e) => {
-                        if pages_fetched == 0 {
-                            return Err(e);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        let meta = json!({
-            "source": "m.xflapp.com/api/search(rent)",
-            "city_id": city_id,
-            "matched_nids": nids.len().min(MAX_SPLIT_NEIGHBORHOODS),
-            "pages_fetched": pages_fetched,
-            "reported_total": total_reported,
-            "unique_fetched": dedup.len(),
-        });
-        Ok((dedup, meta))
+                )
+            },
+            |payload, comm_name| parse_xingfuli_rent_json(payload, city_code, comm_name),
+        )
     }
 
     pub(crate) fn search_communities(
@@ -872,39 +811,5 @@ impl XingfuliCollector {
             }
             Err(e) => Err(e),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sale_urls_normalize_legacy_city_path_to_canonical_html_url() {
-        let payload = json!({
-            "data": {
-                "total": 1,
-                "has_more": false,
-                "items": [{
-                    "group_id": "",
-                    "id": "7688647204428922915",
-                    "display_title": "中海寰宇天下 精装三房",
-                    "display_subtitle_list": ["3室2厅", "89.0㎡", "南", "中海寰宇天下"],
-                    "display_price_number": "148",
-                    "url": "/fz/ershoufang/7688647204428922915"
-                }]
-            }
-        });
-        let (items, _, _) = parse_xingfuli_sale_json(&payload, "中海寰宇天下");
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].source_listing_id, "xfl_s_7688647204428922915");
-        assert_eq!(
-            items[0].url,
-            "https://m.xflapp.com/ershoufang/fz-7688647204428922915.html"
-        );
-        assert_eq!(
-            normalize_xingfuli_sale_url("/ershoufang/bj-1.html"),
-            "https://m.xflapp.com/ershoufang/bj-1.html"
-        );
     }
 }

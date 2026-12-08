@@ -1,14 +1,9 @@
+use crate::app_ops::AppRuntime;
 use crate::cities::list_cities;
-use crate::config::{AppPaths, DEFAULT_HOST, DEFAULT_PORT};
-use crate::scheduler::{
-    get_windows_task_status, install_windows_task, read_recent_logs, trigger_windows_task_now,
-    uninstall_windows_task,
-};
-use crate::service::{
-    parse_batch_add_items, AddCommunityInput, HomeViewerService, SyncCoordinator,
-};
+use crate::config::{DEFAULT_HOST, DEFAULT_PORT};
+use crate::scheduler::manage_schedule_action;
+use crate::service::HomeViewerService;
 use crate::shortcuts::{get_desktop_status, manage_desktop_shortcut_action};
-use crate::update::UpdateManager;
 use anyhow::Result;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -118,36 +113,26 @@ pub fn run_http_server(
 ) -> Result<()> {
     let bind_host = host.unwrap_or(DEFAULT_HOST).to_string();
     let bind_port = port.unwrap_or(DEFAULT_PORT);
-    service.ensure_default_watchlist()?;
-    let _ = service.recover_stale_sync_runs(crate::db::SyncRecoveryPolicy::InterruptInteractiveAndStale);
-    let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
-    let updater = UpdateManager::new(service.paths.clone());
+    let runtime = AppRuntime::from_service(service)?;
 
-    if auto_catchup && service.needs_today_sync().unwrap_or(false) {
-        coordinator.start_async(None, false, "web_startup");
+    if auto_catchup && runtime.service.needs_today_sync().unwrap_or(false) {
+        runtime.coordinator.start_async(None, false, "web_startup");
     }
 
     let addr = format!("{bind_host}:{bind_port}");
     let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("无法监听 {addr}: {e}"))?;
-    let paths: AppPaths = service.paths.clone();
-    let comm_count = service.db.list_communities(false).map(|v| v.len()).unwrap_or(0);
-    println!("[home-viewer] HTTP server listening on http://{addr}");
-    println!("[home-viewer] Database: {}", paths.db_path.display());
-    println!(
-        "[home-viewer] Watchlist: {comm_count} communities (auto_catchup={auto_catchup})"
+    runtime.log_startup_banner(
+        &format!("HTTP server listening on http://{addr}"),
+        Some(&format!("auto_catchup={auto_catchup}")),
     );
-    let _ = std::io::Write::flush(&mut std::io::stdout());
 
     for mut req in server.incoming_requests() {
-        let svc = Arc::clone(&service);
-        let coord = Arc::clone(&coordinator);
-        let upd = Arc::clone(&updater);
-        let p = paths.clone();
+        let rt = runtime.clone();
         let h = bind_host.clone();
         std::thread::spawn(move || {
             let method = req.method().as_str().to_string();
             let raw_url = req.url().to_string();
-            let resp = handle_request(&mut req, &svc, &coord, &upd, &p, &h, bind_port);
+            let resp = handle_request(&mut req, &rt, &h, bind_port);
             let status = resp.status_code().0;
             if raw_url.starts_with("/api/") && (method != "GET" || status >= 400) {
                 println!("[home-viewer] {method} {raw_url} -> {status}");
@@ -161,10 +146,7 @@ pub fn run_http_server(
 
 fn handle_request(
     req: &mut Request,
-    service: &HomeViewerService,
-    coordinator: &SyncCoordinator,
-    updater: &UpdateManager,
-    paths: &AppPaths,
+    runtime: &AppRuntime,
     host: &str,
     port: u16,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -188,26 +170,20 @@ fn handle_request(
                 );
             }
             if path == "/api/desktop/status" {
-                return json_response(200, &get_desktop_status(paths));
+                return json_response(200, &get_desktop_status(&runtime.paths));
             }
             if path == "/api/app/update" {
-                return json_response(200, &json!(updater.status()));
+                return json_response(200, &json!(runtime.updater.status()));
             }
             if path == "/api/overview" {
                 let days = qs
                     .get("days")
                     .and_then(|s| s.parse::<i64>().ok())
                     .unwrap_or(30);
-                match service.get_overview(days) {
-                    Ok(mut data) => {
-                        if let Some(obj) = data.as_object_mut() {
-                            obj.insert("sync_state".into(), json!(coordinator.status()));
-                            obj.insert("schedule".into(), get_windows_task_status(paths));
-                        }
-                        return json_response(200, &data);
-                    }
-                    Err(e) => return json_response(500, &json!({"error": e.to_string()})),
-                }
+                return match runtime.overview_payload(days) {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(500, &json!({"error": e})),
+                };
             }
             if path == "/api/cities" {
                 let q = qs.get("q").map(|s| s.as_str()).unwrap_or("");
@@ -221,13 +197,13 @@ fn handle_request(
                 let city = qs.get("city").map(|s| s.as_str()).unwrap_or("");
                 let keyword = qs.get("keyword").map(|s| s.as_str()).unwrap_or("");
                 let source = qs.get("source").map(|s| s.as_str());
-                return match service.search_communities(city, keyword, source) {
+                return match runtime.service.search_communities(city, keyword, source) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
             }
             if path == "/api/sources" {
-                return json_response(200, &service.get_source_config_status());
+                return json_response(200, &runtime.service.get_source_config_status());
             }
             if path == "/api/districts/hot" {
                 let city = qs.get("city").map(|s| s.as_str()).unwrap_or("福州");
@@ -236,7 +212,10 @@ fn handle_request(
                     .get("limit")
                     .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(20);
-                return match service.discover_district_communities(city, district, limit) {
+                return match runtime
+                    .service
+                    .discover_district_communities(city, district, limit)
+                {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
@@ -247,16 +226,10 @@ fn handle_request(
                     .get("days")
                     .and_then(|s| s.parse::<i64>().ok())
                     .unwrap_or(90);
-                match service.db.get_community(cid) {
-                    Ok(Some(comm)) => match service.db.get_snapshots_history(cid, days) {
-                        Ok(history) => {
-                            return json_response(200, &json!({"community": comm, "history": history}))
-                        }
-                        Err(e) => return json_response(500, &json!({"error": e.to_string()})),
-                    },
-                    Ok(None) => return json_response(404, &json!({"error": "小区不存在"})),
-                    Err(e) => return json_response(500, &json!({"error": e.to_string()})),
-                }
+                return match runtime.community_history_payload(cid, days) {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(e.status_code(), &json!({"error": e.into_message()})),
+                };
             }
             if let Some(caps) = RE_LISTINGS.captures(path) {
                 let cid: i64 = caps[1].parse().unwrap_or(0);
@@ -266,26 +239,16 @@ fn handle_request(
                     .get("include_excluded")
                     .map(|s| matches!(s.as_str(), "1" | "true" | "yes"))
                     .unwrap_or(false);
-                return match service
-                    .db
-                    .get_listings_for_snapshot(cid, snap_date, ltype, inc_ex)
-                {
-                    Ok(rows) => json_response(
-                        200,
-                        &json!({"community_id": cid, "count": rows.len(), "listings": rows}),
-                    ),
-                    Err(e) => json_response(500, &json!({"error": e.to_string()})),
+                return match runtime.community_listings_payload(cid, snap_date, ltype, inc_ex) {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(500, &json!({"error": e})),
                 };
             }
             if path == "/api/sync/status" {
-                return json_response(200, &json!(coordinator.status()));
+                return json_response(200, &json!(runtime.coordinator.status()));
             }
             if path == "/api/schedule" {
-                let mut st = get_windows_task_status(paths);
-                if let Some(obj) = st.as_object_mut() {
-                    obj.insert("recent_logs".into(), json!(read_recent_logs(paths, 60)));
-                }
-                return json_response(200, &st);
+                return json_response(200, &runtime.schedule_status_payload());
             }
             if path == "/api/export" {
                 let fmt = qs.get("format").map(|s| s.as_str()).unwrap_or("csv");
@@ -294,29 +257,21 @@ fn handle_request(
                     .get("days")
                     .and_then(|s| s.parse::<i64>().ok())
                     .unwrap_or(365);
-                return match service.export_data(fmt, cid, days) {
-                    Ok(content) => {
-                        if fmt.eq_ignore_ascii_case("json") {
-                            bytes_response(
-                                200,
-                                content.into_bytes(),
-                                "application/json; charset=utf-8",
-                                &[("Content-Disposition", "attachment; filename=\"home_viewer_export.json\"")],
-                            )
-                        } else {
-                            bytes_response(
-                                200,
-                                content.into_bytes(),
-                                "text/csv; charset=utf-8",
-                                &[("Content-Disposition", "attachment; filename=\"home_viewer_export.csv\"")],
-                            )
-                        }
+                return match runtime.export_payload(fmt, cid, days) {
+                    Ok(exp) => {
+                        let disposition = format!("attachment; filename=\"{}\"", exp.filename);
+                        bytes_response(
+                            200,
+                            exp.content.into_bytes(),
+                            exp.content_type,
+                            &[("Content-Disposition", disposition.as_str())],
+                        )
                     }
-                    Err(e) => json_response(500, &json!({"error": e.to_string()})),
+                    Err(e) => json_response(500, &json!({"error": e})),
                 };
             }
             if !path.starts_with("/api/") {
-                return serve_static(&paths.frontend_dir, path);
+                return serve_static(&runtime.paths.frontend_dir, path);
             }
             json_response(404, &json!({"error": "Unknown API endpoint"}))
         }
@@ -326,57 +281,15 @@ fn handle_request(
                 Err(e) => return json_response(400, &json!({"error": e})),
             };
             if path == "/api/communities" {
-                let input = AddCommunityInput::from_json(&body);
-                let want_sync = body.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
-                return match service.add_community(input) {
-                    Ok(mut res) => {
-                        if want_sync {
-                            if let Some(cid) = res.get("community").and_then(|c| c.get("id")).and_then(|v| v.as_i64()) {
-                                let started = coordinator.start_async(Some(cid), true, "web_add");
-                                if let Some(obj) = res.as_object_mut() {
-                                    obj.insert("sync_started".into(), json!(started));
-                                }
-                            }
-                        }
-                        json_response(201, &res)
-                    }
-                    Err(e) => json_response(400, &json!({"error": e.to_string()})),
+                return match runtime.add_community_and_sync(&body, "web_add") {
+                    Ok(res) => json_response(201, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
                 };
             }
             if path == "/api/communities/batch" {
-                let city = body.get("city").and_then(|v| v.as_str()).unwrap_or("福州");
-                let default_district = body.get("district").and_then(|v| v.as_str()).unwrap_or("");
-                let default_segment = body
-                    .get("property_segment")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("all");
-                let want_sync = body.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
-                let items = parse_batch_add_items(&body);
-                return match service.batch_add_communities(city, default_district, items, default_segment) {
-                    Ok(mut res) => {
-                        if want_sync {
-                            let added_ids: Vec<i64> = res
-                                .get("added_ids")
-                                .and_then(|v| v.as_array())
-                                .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
-                                .unwrap_or_default();
-                            if !added_ids.is_empty() {
-                                let started = coordinator.start_async_filtered(
-                                    None,
-                                    None,
-                                    Some(added_ids),
-                                    false,
-                                    "web_batch",
-                                );
-                                if let Some(obj) = res.as_object_mut() {
-                                    obj.insert("sync_started".into(), json!(started));
-                                    obj.insert("sync_state".into(), json!(coordinator.status()));
-                                }
-                            }
-                        }
-                        json_response(201, &res)
-                    }
-                    Err(e) => json_response(400, &json!({"error": e.to_string()})),
+                return match runtime.batch_add_and_sync(&body, "web_batch") {
+                    Ok(res) => json_response(201, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
                 };
             }
             if path == "/api/sync" {
@@ -395,26 +308,40 @@ fn handle_request(
                 let wait = body.get("wait").and_then(|v| v.as_bool()).unwrap_or(false);
                 if wait {
                     let res = match cid {
-                        Some(id) => service.sync_community(id, force, None),
-                        None => service.sync_subset(community_ids, district.as_deref(), force, "web", None, None),
+                        Some(id) => runtime.service.sync_community(id, force, None),
+                        None => runtime.service.sync_subset(
+                            community_ids,
+                            district.as_deref(),
+                            force,
+                            "web",
+                            None,
+                        ),
                     };
                     return match res {
                         Ok(r) => json_response(200, &json!({"started": true, "completed": true, "result": r})),
                         Err(e) => json_response(500, &json!({"error": e.to_string()})),
                     };
                 }
-                let started =
-                    coordinator.start_async_filtered(cid, district, community_ids, force, "web");
-                return json_response(200, &json!({"started": started, "sync_state": coordinator.status()}));
+                let started = runtime.coordinator.start_async_filtered(
+                    cid,
+                    district,
+                    community_ids,
+                    force,
+                    "web",
+                );
+                return json_response(
+                    200,
+                    &json!({"started": started, "sync_state": runtime.coordinator.status()}),
+                );
             }
             if path == "/api/sources" {
-                return match service.update_source_config(&body) {
+                return match runtime.service.update_source_config(&body) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
             }
             if path == "/api/sources/cookies" {
-                return match service.update_source_cookie(&body) {
+                return match runtime.service.update_source_cookie(&body) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
@@ -429,7 +356,7 @@ fn handle_request(
                     .get("keyword")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                return match service.test_source_cookie(source_id, city, keyword) {
+                return match runtime.service.test_source_cookie(source_id, city, keyword) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
@@ -438,70 +365,55 @@ fn handle_request(
                 let target = body.get("target").and_then(Value::as_str).unwrap_or("");
                 let city = body.get("city").and_then(Value::as_str).unwrap_or("");
                 let keyword = body.get("keyword").and_then(Value::as_str).unwrap_or("");
-                return json_response(200, &service.verify_beike_access(target, city, keyword));
+                return json_response(
+                    200,
+                    &runtime.verify_beike_access_payload(target, city, keyword),
+                );
             }
             if path == "/api/sources/probe" {
                 let city = body.get("city").and_then(|v| v.as_str()).unwrap_or("福州");
                 let keyword = body.get("keyword").and_then(|v| v.as_str()).unwrap_or("");
-                return match service.probe_sources(city, keyword) {
+                return match runtime.service.probe_sources(city, keyword) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
             }
             if path == "/api/app/update/check" {
-                return match updater.check() {
+                return match runtime.updater.check() {
                     Ok(st) => json_response(200, &json!(st)),
-                    Err(e) => json_response(502, &json!({"error": e.to_string(), "status": updater.status()})),
+                    Err(e) => json_response(502, &json!({"error": e.to_string(), "status": runtime.updater.status()})),
                 };
             }
             if path == "/api/app/update/download" {
-                return match updater.download() {
+                return match runtime.updater.download() {
                     Ok(st) => json_response(200, &json!(st)),
-                    Err(e) => json_response(409, &json!({"error": e.to_string(), "status": updater.status()})),
+                    Err(e) => json_response(409, &json!({"error": e.to_string(), "status": runtime.updater.status()})),
                 };
             }
             if path == "/api/app/update/install" {
-                return match updater.install() {
-                    Ok(st) => {
-                        let need_exit = st.restart_required;
-                        let resp = json_response(200, &json!(st));
-                        if need_exit {
-                            std::thread::spawn(|| {
-                                std::thread::sleep(std::time::Duration::from_millis(350));
-                                std::process::exit(0);
-                            });
-                        }
-                        resp
-                    }
-                    Err(e) => json_response(409, &json!({"error": e.to_string(), "status": updater.status()})),
+                return match runtime.install_update_and_schedule_exit(|| std::process::exit(0)) {
+                    Ok(payload) => json_response(200, &payload),
+                    Err(e) => json_response(409, &json!({"error": e, "status": runtime.updater.status()})),
                 };
             }
             if path == "/api/history/sync" {
                 let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
-                return match service.sync_market_price_history(force) {
+                return match runtime.service.sync_market_price_history(force) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(500, &json!({"error": e.to_string()})),
                 };
             }
             if path == "/api/desktop/shortcut" {
-                return match manage_desktop_shortcut_action(paths, &body) {
+                return match manage_desktop_shortcut_action(&runtime.paths, &body) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e})),
                 };
             }
             if path == "/api/schedule" {
-                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("install");
-                let res = match action {
-                    "install" => install_windows_task(
-                        paths,
-                        body.get("time").and_then(|v| v.as_str()).unwrap_or("09:30"),
-                        body.get("include_logon_catchup").and_then(|v| v.as_bool()).unwrap_or(true),
-                    ),
-                    "uninstall" => uninstall_windows_task(),
-                    "run-now" => trigger_windows_task_now(),
-                    other => return json_response(400, &json!({"error": format!("不支持的动作: {other}")})),
+                return match manage_schedule_action(&runtime.paths, &body) {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
                 };
-                return json_response(200, &res);
             }
             json_response(404, &json!({"error": "Unknown API endpoint"}))
         }
@@ -514,7 +426,7 @@ fn handle_request(
                 Ok(b) => b,
                 Err(e) => return json_response(400, &json!({"error": e})),
             };
-            match service.update_community_and_recalc(cid, &body) {
+            match runtime.service.update_community_and_recalc(cid, &body) {
                 Ok(res) => json_response(200, &res),
                 Err(e) => {
                     let msg = e.to_string();
@@ -528,10 +440,9 @@ fn handle_request(
                 return json_response(404, &json!({"error": "Unknown endpoint"}));
             };
             let cid: i64 = caps[1].parse().unwrap_or(0);
-            match service.db.delete_community(cid) {
-                Ok(true) => json_response(200, &json!({"deleted": true, "id": cid})),
-                Ok(false) => json_response(404, &json!({"error": "小区不存在"})),
-                Err(e) => json_response(500, &json!({"error": e.to_string()})),
+            match runtime.delete_community_payload(cid) {
+                Ok(res) => json_response(200, &res),
+                Err(e) => json_response(e.status_code(), &json!({"error": e.into_message()})),
             }
         }
         _ => json_response(405, &json!({"error": "Method not allowed"})),

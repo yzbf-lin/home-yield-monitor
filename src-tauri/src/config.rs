@@ -16,16 +16,6 @@ pub const MAX_RETRIES: usize = 3;
 pub const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
-pub const DEFAULT_AREA_BUCKETS: &[(i32, i32)] = &[
-    (0, 50),
-    (50, 70),
-    (70, 90),
-    (90, 110),
-    (110, 130),
-    (130, 200),
-    (200, 999),
-];
-
 pub const SALE_EXCLUDE_TITLE_KEYWORDS: &[&str] = &["法拍", "司法拍", "拍卖房", "抵债房", "查封"];
 
 pub const RENT_SHARED_KEYWORDS: &[&str] = &[

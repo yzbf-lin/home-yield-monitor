@@ -1,9 +1,9 @@
 use crate::analytics::{norm_name, round_digits};
-use crate::config::{now_iso, DEFAULT_AREA_BUCKETS, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
+use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
 use crate::http_client::{HttpError, PoliteHttpClient};
-use crate::models::{BenchmarkInfo, ListingRecord};
+use crate::models::{BenchmarkInfo, ListingRecord, DISCOVERY_SUFFIXES};
 use crate::parse_util::{
-    abs_url, clean_text, elem_text, parse_float, percent_encode_utf8, sel, RE_YEAR,
+    abs_url, clean_text, elem_text, json_id, parse_float, percent_encode_utf8, sel, RE_YEAR,
 };
 use encoding_rs::GBK;
 use regex::Regex;
@@ -16,8 +16,14 @@ use std::sync::{Arc, LazyLock};
 pub(crate) type MarketPricePoint = (String, f64, Option<i64>);
 pub(crate) type MarketPriceSeries = (String, String, Vec<MarketPricePoint>);
 
-pub(crate) const DISCOVERY_SUFFIXES: &[&str] = &[
-    "公寓小区", "商住小区", "住宅小区", "商住楼", "公寓", "小区", "SOHO", "soho", "住宅", "花园",
+const DEFAULT_AREA_BUCKETS: &[(i32, i32)] = &[
+    (0, 50),
+    (50, 70),
+    (70, 90),
+    (90, 110),
+    (110, 130),
+    (130, 200),
+    (200, 999),
 ];
 
 static RE_ID_COMPOUND: LazyLock<Regex> =
@@ -172,18 +178,12 @@ pub fn parse_fang_xiaoqu_search(html: &str) -> Vec<Value> {
             continue;
         }
 
-        let mut newcode = String::new();
-        if let Some(data_bg) = li.value().attr("data-bg") {
-            if let Ok(v) = serde_json::from_str::<Value>(data_bg) {
-                if let Some(nc) = v.get("newcode") {
-                    newcode = match nc {
-                        Value::String(s) => s.clone(),
-                        Value::Number(n) => n.to_string(),
-                        _ => String::new(),
-                    };
-                }
-            }
-        }
+        let mut newcode = li
+            .value()
+            .attr("data-bg")
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| json_id(&v, "newcode"))
+            .unwrap_or_default();
         if newcode.is_empty() {
             if let Some(c) = RE_NEWCODE.captures(&href) {
                 newcode = c[1].to_string();

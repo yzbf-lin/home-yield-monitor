@@ -1,6 +1,47 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub(crate) const DISCOVERY_SUFFIXES: &[&str] = &[
+    "公寓小区", "商住小区", "住宅小区", "商住楼", "公寓", "小区", "SOHO", "soho", "住宅", "花园",
+];
+
+pub fn canonical_source_id(raw_source: &str) -> &'static str {
+    if raw_source.starts_with("fang") {
+        "fang"
+    } else if raw_source.starts_with("xingfuli") {
+        "xingfuli"
+    } else if raw_source.starts_with("917fc") {
+        "917fc"
+    } else if raw_source.starts_with("5i5j") {
+        "5i5j"
+    } else if raw_source.starts_with("beike") {
+        "beike"
+    } else if raw_source.starts_with("anjuke") {
+        "anjuke"
+    } else if raw_source.starts_with("wuba") {
+        "wuba"
+    } else if raw_source.starts_with("lianjia") {
+        "lianjia_beike"
+    } else {
+        "other"
+    }
+}
+
+pub fn source_display_name(id: &str) -> &'static str {
+    match id {
+        "fang" | "fang_esf" | "fang_zu" | "fang_zf" => "房天下",
+        "xingfuli" | "xingfuli_esf" | "xingfuli_zu" => "幸福里",
+        "917fc" | "917fc_esf" | "917fc_zu" => "917房产网",
+        "5i5j" | "5i5j_esf" | "5i5j_zu" => "我爱我家",
+        "beike" | "beike_esf" | "beike_zu" => "贝壳找房",
+        "anjuke" | "anjuke_esf" | "anjuke_zu" => "安居客",
+        "wuba" | "wuba_esf" | "wuba_zu" => "58同城",
+        "lianjia" => "链家",
+        "lianjia+beike" | "lianjia_beike" => "链家/贝壳",
+        _ => "其他来源",
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CostParams {
     pub sale_discount_pct: f64,

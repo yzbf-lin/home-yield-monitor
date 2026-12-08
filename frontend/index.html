@@ -114,70 +114,6 @@
           <span id="sourcePillText">源:幸福里</span>
         </button>
 
-        <button type="button" class="status-pill chrome-pill" id="btnOpenSchedule" title="配置每日无感自动更新">
-          <span class="status-dot" id="scheduleDot"></span>
-          <span id="schedulePillText">定时</span>
-        </button>
-
-        <div class="theme-dock theme-dock-compact" id="themeDock">
-          <button
-            type="button"
-            class="theme-icon-btn"
-            id="btnThemeQuickToggle"
-            title="切换亮色 / 深色主题 (Ctrl+Shift+D)"
-            aria-label="切换亮色或深色主题"
-          >
-            <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="10" cy="10" r="3.6" />
-              <path d="M10 2.4v1.8M10 15.8v1.8M2.4 10h1.8M15.8 10h1.8M4.6 4.6l1.3 1.3M14.1 14.1l1.3 1.3M15.4 4.6l-1.3 1.3M5.9 14.1l-1.3 1.3" />
-            </svg>
-            <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M16.4 12.2A6.6 6.6 0 0 1 7.8 3.6a6.7 6.7 0 1 0 8.6 8.6Z" />
-            </svg>
-          </button>
-          <span class="theme-dock-sep" aria-hidden="true"></span>
-          <button
-            type="button"
-            class="theme-palette-btn"
-            id="btnThemePopover"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="themePopover"
-            title="选择主流配色方案与外观模式"
-          >
-            <span class="swatch-orb" aria-hidden="true"></span>
-            <span class="theme-palette-label" id="activePaletteLabel">配色</span>
-            <svg class="icon-chevron" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3.5 5.25 7 8.75l3.5-3.5" />
-            </svg>
-          </button>
-
-          <div class="theme-popover glass-popover hidden" id="themePopover" role="dialog" aria-label="外观与主流配色设置">
-            <div>
-              <div class="theme-pop-head">
-                <span class="theme-pop-title">外观模式</span>
-                <span class="theme-pop-badge" id="themeResolvedBadge">亮色</span>
-              </div>
-              <div class="segmented segmented-full" id="themeModeTabs" role="tablist" aria-label="切换亮暗模式">
-                <span class="seg-glider" aria-hidden="true"></span>
-                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-tmode="light">亮色</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-tmode="dark">深色</button>
-                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-tmode="system">跟随系统</button>
-              </div>
-            </div>
-
-            <div class="theme-pop-divider"></div>
-
-            <div>
-              <div class="theme-pop-head">
-                <span class="theme-pop-title">主流官方配色</span>
-                <span class="theme-pop-hint">均取自公认设计体系</span>
-              </div>
-              <div class="palette-grid" id="paletteGrid" role="radiogroup" aria-label="选择主配色方案"></div>
-            </div>
-          </div>
-        </div>
-
         <button type="button" class="btn btn-glass btn-chrome" id="btnSyncAll" title="立即采集更新全部小区今日数据">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4M13.2 2.8v2.4h-2.4" />
@@ -186,6 +122,22 @@
         </button>
         <button type="button" class="btn btn-liquid-primary btn-chrome" id="btnOpenAdd" title="添加监控小区 (Ctrl+N)">
           <span>+ 添加</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-chrome-icon theme-toggle-btn"
+          id="btnThemeQuickToggle"
+          title="切换亮色 / 深色主题 (Ctrl+Shift+D)"
+          aria-label="切换亮色或深色主题"
+        >
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.6" />
+            <path d="M10 2.4v1.8M10 15.8v1.8M2.4 10h1.8M15.8 10h1.8M4.6 4.6l1.3 1.3M14.1 14.1l1.3 1.3M15.4 4.6l-1.3 1.3M5.9 14.1l-1.3 1.3" />
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16.4 12.2A6.6 6.6 0 0 1 7.8 3.6a6.7 6.7 0 1 0 8.6 8.6Z" />
+          </svg>
         </button>
 
         <button
@@ -202,93 +154,6 @@
           </svg>
           <span class="update-dot hidden" id="settingsUpdateDot" aria-hidden="true"></span>
         </button>
-
-        <div class="dtb-menu-group" data-menu="app">
-          <button
-            type="button"
-            class="btn-chrome-icon"
-            data-menu-trigger="app"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            title="更多操作与窗口菜单"
-            aria-label="更多操作与窗口菜单"
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-              <path d="M3 4.5h10M3 8h10M3 11.5h10" />
-            </svg>
-          </button>
-          <div class="dtb-dropdown dtb-dropdown-right hidden" role="menu">
-            <div class="dtb-section-label">数据与导出</div>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-sources">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">数据源切换与多源探活…</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="refresh-view">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">刷新本地视图</span>
-              <span class="dtb-item-kbd">Alt+R</span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="sync-one" id="menuItemSyncOne">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">立即刷新当前小区</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="edit-community" id="menuItemEditComm">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">编辑当前小区参数…</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="export-one-csv" id="menuItemExportOne">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">导出当前小区 CSV</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="export-all-csv">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">导出全部小区 CSV</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitemcheckbox" aria-checked="false" data-menu-action="toggle-excluded" id="menuItemExcluded">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">挂牌审计显示已剔除项</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <div class="dtb-sep" role="separator"></div>
-            <div class="dtb-section-label">系统与窗口</div>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-settings">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">设置与检查更新…</span>
-              <span class="dtb-item-kbd">Ctrl+,</span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-schedule">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">每日定时与运行日志…</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="open-desktop">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">快捷方式与快捷键…</span>
-              <span class="dtb-item-kbd">?</span>
-            </button>
-            <button type="button" class="dtb-item tauri-only" role="menuitemcheckbox" aria-checked="false" data-menu-action="win-pin" id="menuItemPin">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">窗口始终置顶</span>
-              <span class="dtb-item-kbd"></span>
-            </button>
-            <button type="button" class="dtb-item" role="menuitem" data-menu-action="reload-ui">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">重新加载界面</span>
-              <span class="dtb-item-kbd">F5</span>
-            </button>
-            <div class="dtb-sep tauri-only" role="separator"></div>
-            <button type="button" class="dtb-item dtb-item-danger tauri-only" role="menuitem" data-menu-action="win-close">
-              <span class="dtb-item-check" aria-hidden="true"></span>
-              <span class="dtb-item-label">退出应用</span>
-              <span class="dtb-item-kbd">Alt+F4</span>
-            </button>
-          </div>
-        </div>
 
         <div class="dtb-controls tauri-only" aria-label="窗口控制">
           <span class="chrome-sep chrome-sep-win" aria-hidden="true"></span>
@@ -359,13 +224,8 @@
         </div>
 
         <div class="sidebar-foot">
-          <div id="lastRunSummary">尚无采集记录</div>
-          <div class="foot-links">
-            <a href="/api/export?format=csv" class="text-link" download>导出 CSV</a>
-            <button type="button" class="text-link" id="btnOpenScheduleFoot">更新日志</button>
-            <button type="button" class="text-link" id="btnOpenDesktopModal">快捷键</button>
-            <button type="button" class="text-link" id="btnOpenSettingsFoot">设置<span class="foot-update-dot hidden" id="footUpdateDot" aria-hidden="true"></span></button>
-          </div>
+          <div class="foot-summary" id="lastRunSummary">尚无采集记录</div>
+          <a href="/api/export?format=csv" class="text-link foot-export" download>导出 CSV</a>
         </div>
       </aside>
 
@@ -423,8 +283,6 @@
                 <div class="segmented" id="macroTrendTabs" role="tablist">
                   <span class="seg-glider" aria-hidden="true"></span>
                   <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-mtab="yield_trend">租售比趋势</button>
-                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="price_12m">近12月房价</button>
-                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="district_trend">分区域对比</button>
                   <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mtab="price_trend">售租单价</button>
                 </div>
               </div>
@@ -462,17 +320,16 @@
             </div>
             <div class="detail-controls">
               <span class="panel-note" id="districtCompareNote">—</span>
-              <button type="button" class="btn btn-liquid-primary btn-sm" id="btnOpenExpandFromDist">区域热门扩容</button>
-              <a class="btn btn-glass btn-sm" href="/api/export?format=csv" download>导出 CSV</a>
             </div>
           </div>
 
           <div class="pane-scroll">
-            <section class="panel glass-panel specular-surface" aria-label="各区域中位租售比对比">
+            <section class="panel glass-panel specular-surface" aria-label="各区域租售比离散与中位对比">
               <div class="panel-head-inline">
-                <h3>五大区域中位租售比条形对比 <span class="ruler-legend"><i class="leg-gross"></i>毛租售比中位 <i class="leg-net"></i>净租售比中位</span></h3>
+                <h3>各区域租售比离散与中位对比 <span class="ruler-legend"><i class="leg-gross"></i>毛中位 <i class="leg-net"></i>净中位</span></h3>
+                <span class="panel-note">细线=全区间 · 阴影=P25~P75 · 点击区域名筛选</span>
               </div>
-              <div id="districtBarsBox" class="district-bars-box"></div>
+              <div id="districtDispersionBox"></div>
             </section>
 
             <section class="panel glass-panel specular-surface" aria-label="各区域近12月官方月度房价走势">
@@ -526,7 +383,6 @@
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="sale_asc">售单价 ↑</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="rent_desc">租单价 ↓</button>
               </div>
-              <a class="btn btn-glass btn-sm" href="/api/export?format=csv" download>导出 CSV</a>
             </div>
           </div>
 
@@ -740,9 +596,9 @@
             <div>
               <div class="detail-title-line">
                 <h2 id="settingsHeading">设置</h2>
-                <span class="segment-tag tabular" id="settingsVersionChip">v0.2.1</span>
+                <span class="segment-tag tabular" id="settingsVersionChip">v0.2.2</span>
               </div>
-              <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理数据源与系统偏好</p>
+              <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理定时采集与桌面快捷键</p>
             </div>
             <div class="detail-controls">
               <button type="button" class="btn btn-glass btn-sm" id="btnBackFromSettings">返回监测视图</button>
@@ -777,7 +633,7 @@
                       <div class="settings-ver-grid glass-inset">
                         <div>
                           <span class="ver-k">当前版本</span>
-                          <strong class="ver-v tabular" id="updCurrentVer">v0.2.1</strong>
+                          <strong class="ver-v tabular" id="updCurrentVer">v0.2.2</strong>
                         </div>
                         <div>
                           <span class="ver-k">最新版本</span>
@@ -876,18 +732,11 @@
 
               <section class="settings-section" aria-labelledby="settingsHubHeading">
                 <div class="settings-sec-head">
-                  <h3 id="settingsHubHeading">采集引擎与工作台</h3>
-                  <p>集中管理多数据源优先级、平台登录 Cookie、无感定时任务与桌面快捷方式。</p>
+                  <h3 id="settingsHubHeading">定时采集与桌面</h3>
+                  <p>管理每日无感定时更新计划任务、运行日志以及桌面快捷方式与快捷键。</p>
                 </div>
 
                 <div class="settings-card glass-panel settings-hub-list">
-                  <div class="settings-hub-row">
-                    <div class="settings-row-copy">
-                      <strong>数据源策略、Cookie 与实时探活</strong>
-                      <small id="setSrcSummary">默认单源 · 幸福里（纯 JSON 直连，零验证码）</small>
-                    </div>
-                    <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenSources">配置数据源</button>
-                  </div>
                   <div class="settings-hub-row">
                     <div class="settings-row-copy">
                       <strong>每日无感自动采集与运行日志</strong>
@@ -1593,6 +1442,6 @@
 
   <div class="glass-toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

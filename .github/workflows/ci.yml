@@ -25,7 +25,30 @@ jobs:
           node-version: "24"
 
       - name: Check frontend syntax
-        run: node --check frontend/app.js
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+          function walk(dir) {
+            let files = [];
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const p = path.join(dir, ent.name);
+              if (ent.isDirectory()) files = files.concat(walk(p));
+              else if (ent.isFile() && ent.name.endsWith(".js")) files.push(p);
+            }
+            return files.sort();
+          }
+          const files = walk("frontend");
+          if (!files.length) throw new Error("No JS files found under frontend/");
+          for (const f of files) {
+            execFileSync(process.execPath, ["--check", f], { stdio: "inherit" });
+          }
+          console.log("Checked " + files.length + " frontend JS file(s).");
+          '
+
+      - name: Run frontend unit tests
+        run: node --test tests/frontend/frontend_logic.test.mjs
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable

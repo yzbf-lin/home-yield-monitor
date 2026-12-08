@@ -354,25 +354,27 @@ pub(crate) struct FiveIFiveJCollector {
 }
 
 impl FiveIFiveJCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
             blocked: AtomicBool::new(false),
         }
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::Relaxed)
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.blocked.store(false, Ordering::Relaxed);
     }
 
-    pub fn fetch_sale_listings(
+    fn fetch_paginated_listings(
         &self,
-        code: &str,
         search_keyword: &str,
+        meta_source: &str,
+        make_url: impl Fn(usize, &str) -> String,
+        parse_page: fn(&str) -> (Vec<ListingRecord>, usize),
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
         if self.is_blocked() {
             return Err(HttpError::Blocked("5i5j circuit breaker open".into()));
@@ -384,15 +386,11 @@ impl FiveIFiveJCollector {
         let mut reported_total = 0usize;
 
         for page in 1..=3 {
-            let url = if page == 1 {
-                format!("https://m.5i5j.com/{code}/ershoufang/_{kw_q}/")
-            } else {
-                format!("https://m.5i5j.com/{code}/ershoufang/n{page}/_{kw_q}/")
-            };
+            let url = make_url(page, &kw_q);
             match self.http.get(&url, true) {
                 Ok(resp) => {
                     pages_fetched += 1;
-                    let (items, tot) = parse_5i5j_esf_page(&resp.text);
+                    let (items, tot) = parse_page(&resp.text);
                     if page == 1 {
                         reported_total = tot;
                     }
@@ -421,7 +419,7 @@ impl FiveIFiveJCollector {
         }
 
         let meta = json!({
-            "source": "m.5i5j.com/ershoufang",
+            "source": meta_source,
             "pages_fetched": pages_fetched,
             "reported_total": reported_total,
             "unique_fetched": dedup.len(),
@@ -429,68 +427,46 @@ impl FiveIFiveJCollector {
         Ok((dedup, meta))
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
         code: &str,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        if self.is_blocked() {
-            return Err(HttpError::Blocked("5i5j circuit breaker open".into()));
-        }
-        let kw_q = percent_encode_utf8(search_keyword.trim());
-        let mut seen = HashSet::new();
-        let mut dedup = Vec::new();
-        let mut pages_fetched = 0usize;
-        let mut reported_total = 0usize;
+        self.fetch_paginated_listings(
+            search_keyword,
+            "m.5i5j.com/ershoufang",
+            |page, kw_q| {
+                if page == 1 {
+                    format!("https://m.5i5j.com/{code}/ershoufang/_{kw_q}/")
+                } else {
+                    format!("https://m.5i5j.com/{code}/ershoufang/n{page}/_{kw_q}/")
+                }
+            },
+            parse_5i5j_esf_page,
+        )
+    }
 
+    pub(crate) fn fetch_rent_listings(
+        &self,
+        code: &str,
+        search_keyword: &str,
+    ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
         const WHOLE_UNIT_RENT_FILTER: &str = "u1";
-        for page in 1..=3 {
-            let url = if page == 1 {
-                format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}/_{kw_q}/")
-            } else {
-                format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}n{page}/_{kw_q}/")
-            };
-            match self.http.get(&url, true) {
-                Ok(resp) => {
-                    pages_fetched += 1;
-                    let (items, tot) = parse_5i5j_zu_page(&resp.text);
-                    if page == 1 {
-                        reported_total = tot;
-                    }
-                    let mut added = 0usize;
-                    for rec in items {
-                        if seen.insert(rec.source_listing_id.clone()) {
-                            dedup.push(rec);
-                            added += 1;
-                        }
-                    }
-                    if added == 0 || (reported_total > 0 && dedup.len() >= reported_total) {
-                        break;
-                    }
+        self.fetch_paginated_listings(
+            search_keyword,
+            "m.5i5j.com/zufang",
+            |page, kw_q| {
+                if page == 1 {
+                    format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}/_{kw_q}/")
+                } else {
+                    format!("https://m.5i5j.com/{code}/zufang/{WHOLE_UNIT_RENT_FILTER}n{page}/_{kw_q}/")
                 }
-                Err(HttpError::Blocked(msg)) => {
-                    self.blocked.store(true, Ordering::Relaxed);
-                    return Err(HttpError::Blocked(msg));
-                }
-                Err(e) => {
-                    if page == 1 {
-                        return Err(e);
-                    }
-                    break;
-                }
-            }
-        }
-
-        let meta = json!({
-            "source": "m.5i5j.com/zufang",
-            "pages_fetched": pages_fetched,
-            "reported_total": reported_total,
-            "unique_fetched": dedup.len(),
-        });
-        Ok((dedup, meta))
+            },
+            parse_5i5j_zu_page,
+        )
     }
 
-    pub fn search_communities(&self, code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
+    pub(crate) fn search_communities(&self, code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
         if self.is_blocked() {
             return Err(HttpError::Blocked("5i5j circuit breaker open".into()));
         }
@@ -508,7 +484,7 @@ impl FiveIFiveJCollector {
         }
     }
 
-    pub fn fetch_benchmark(
+    pub(crate) fn fetch_benchmark(
         &self,
         code: &str,
         keyword: &str,

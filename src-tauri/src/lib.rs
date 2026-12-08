@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod anjuke;
+pub(crate) mod app_ops;
 pub mod beike;
 pub mod cities;
 pub mod config;
@@ -9,7 +10,7 @@ pub mod fc917;
 pub mod five_i_five_j;
 pub mod http_client;
 pub mod http_server;
-pub mod lianjia;
+pub(crate) mod lianjia;
 pub mod models;
 pub(crate) mod parse_util;
 pub mod presets;
@@ -18,47 +19,30 @@ pub mod service;
 pub mod shortcuts;
 pub mod sources;
 pub mod update;
-pub mod wuba;
 pub mod xingfuli;
 
+use crate::app_ops::{AppRuntime, ExportPayload, OpError};
 use crate::cities::list_cities;
 use crate::config::AppPaths;
-use crate::scheduler::{
-    get_windows_task_status, install_windows_task, read_recent_logs, trigger_windows_task_now,
-    uninstall_windows_task,
-};
-use crate::service::{
-    parse_batch_add_items, AddCommunityInput, HomeViewerService, SyncCoordinator,
-};
+use crate::scheduler::manage_schedule_action;
 use crate::shortcuts::{get_desktop_status, manage_desktop_shortcut_action};
-use crate::update::UpdateManager;
 use serde_json::{json, Map, Value};
-use std::sync::Arc;
 use tauri::{Manager, State, Theme};
 
-struct AppState {
-    service: Arc<HomeViewerService>,
-    coordinator: Arc<SyncCoordinator>,
-    updater: Arc<UpdateManager>,
-    paths: AppPaths,
+async fn run_blocking<F>(f: F) -> Result<Value, String>
+where
+    F: FnOnce() -> Result<Value, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn get_overview(state: State<'_, AppState>, days: Option<i64>) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    let coord = Arc::clone(&state.coordinator);
-    let paths = state.paths.clone();
+async fn get_overview(state: State<'_, AppRuntime>, days: Option<i64>) -> Result<Value, String> {
+    let rt = state.inner().clone();
     let d = days.unwrap_or(30);
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut data = svc.get_overview(d).map_err(|e| e.to_string())?;
-        if let Some(obj) = data.as_object_mut() {
-            obj.insert("sync_state".into(), json!(coord.status()));
-            obj.insert("schedule".into(), get_windows_task_status(&paths));
-        }
-        Ok(data)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    run_blocking(move || rt.overview_payload(d)).await
 }
 
 #[tauri::command]
@@ -70,202 +54,111 @@ async fn cmd_list_cities(q: Option<String>, limit: Option<usize>) -> Result<Valu
 
 #[tauri::command]
 async fn search_communities(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     city: String,
     keyword: String,
     source: Option<String>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.search_communities(&city, &keyword, source.as_deref())
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.service
+            .search_communities(&city, &keyword, source.as_deref())
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn discover_district_hot(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     city: String,
     district: String,
     limit: Option<usize>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let lim = limit.unwrap_or(20);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.discover_district_communities(&city, &district, lim)
+    run_blocking(move || {
+        rt.service
+            .discover_district_communities(&city, &district, lim)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn batch_add_communities(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     payload: Value,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    let coord = Arc::clone(&state.coordinator);
-    tauri::async_runtime::spawn_blocking(move || {
-        let city = payload
-            .get("city")
-            .and_then(|v| v.as_str())
-            .unwrap_or("福州")
-            .to_string();
-        let default_district = payload
-            .get("district")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let default_segment = payload
-            .get("property_segment")
-            .and_then(|v| v.as_str())
-            .unwrap_or("all")
-            .to_string();
-        let want_sync = payload
-            .get("sync_now")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let items = parse_batch_add_items(&payload);
-        let mut res = svc
-            .batch_add_communities(&city, &default_district, items, &default_segment)
-            .map_err(|e| e.to_string())?;
-        if want_sync {
-            let added_ids: Vec<i64> = res
-                .get("added_ids")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
-                .unwrap_or_default();
-            if !added_ids.is_empty() {
-                let started =
-                    coord.start_async_filtered(None, None, Some(added_ids), false, "desktop_batch");
-                if let Some(obj) = res.as_object_mut() {
-                    obj.insert("sync_started".into(), json!(started));
-                    obj.insert("sync_state".into(), json!(coord.status()));
-                }
-            }
-        }
-        Ok(res)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let rt = state.inner().clone();
+    run_blocking(move || rt.batch_add_and_sync(&payload, "desktop_batch")).await
 }
 
 #[tauri::command]
 async fn get_community_history(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     community_id: i64,
     days: Option<i64>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let d = days.unwrap_or(90);
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(comm) = svc.db.get_community(community_id).map_err(|e| e.to_string())? else {
-            return Err("小区不存在".to_string());
-        };
-        let history = svc
-            .db
-            .get_snapshots_history(community_id, d)
-            .map_err(|e| e.to_string())?;
-        Ok(json!({ "community": comm, "history": history }))
+    run_blocking(move || {
+        rt.community_history_payload(community_id, d)
+            .map_err(OpError::into_message)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn get_community_listings(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     community_id: i64,
     date: Option<String>,
     listing_type: Option<String>,
     include_excluded: Option<bool>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let inc = include_excluded.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let rows = svc
-            .db
-            .get_listings_for_snapshot(
-                community_id,
-                date.as_deref(),
-                listing_type.as_deref(),
-                inc,
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(json!({
-            "community_id": community_id,
-            "count": rows.len(),
-            "listings": rows,
-        }))
+    run_blocking(move || {
+        rt.community_listings_payload(community_id, date.as_deref(), listing_type.as_deref(), inc)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn add_community(state: State<'_, AppState>, payload: Value) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    let coord = Arc::clone(&state.coordinator);
-    tauri::async_runtime::spawn_blocking(move || {
-        let input = AddCommunityInput::from_json(&payload);
-        let want_sync = payload.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(true);
-        let mut res = svc.add_community(input).map_err(|e| e.to_string())?;
-        if want_sync {
-            if let Some(cid) = res
-                .get("community")
-                .and_then(|c| c.get("id"))
-                .and_then(|v| v.as_i64())
-            {
-                let started = coord.start_async(Some(cid), true, "desktop_add");
-                if let Some(obj) = res.as_object_mut() {
-                    obj.insert("sync_started".into(), json!(started));
-                }
-            }
-        }
-        Ok(res)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn add_community(state: State<'_, AppRuntime>, payload: Value) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.add_community_and_sync(&payload, "desktop_add")).await
 }
 
 #[tauri::command]
 async fn update_community(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     community_id: i64,
     fields: Map<String, Value>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.update_community_and_recalc(community_id, &Value::Object(fields))
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.service
+            .update_community_and_recalc(community_id, &Value::Object(fields))
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn delete_community(state: State<'_, AppState>, community_id: i64) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        let deleted = svc
-            .db
-            .delete_community(community_id)
-            .map_err(|e| e.to_string())?;
-        if !deleted {
-            return Err("小区不存在".to_string());
-        }
-        Ok(json!({ "deleted": true, "id": community_id }))
+async fn delete_community(state: State<'_, AppRuntime>, community_id: i64) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.delete_community_payload(community_id)
+            .map_err(OpError::into_message)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn start_sync(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     community_id: Option<i64>,
     district: Option<String>,
     community_ids: Option<Vec<i64>>,
@@ -282,188 +175,152 @@ async fn start_sync(
 }
 
 #[tauri::command]
-async fn get_sync_status(state: State<'_, AppState>) -> Result<Value, String> {
+async fn get_sync_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
     Ok(json!(state.coordinator.status()))
 }
 
 #[tauri::command]
-async fn get_source_config(state: State<'_, AppState>) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || Ok(svc.get_source_config_status()))
-        .await
-        .map_err(|e| e.to_string())?
+async fn get_source_config(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || Ok(rt.service.get_source_config_status())).await
 }
 
 #[tauri::command]
 async fn update_source_config(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     payload: Value,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.update_source_config(&payload)
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.service
+            .update_source_config(&payload)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn update_source_cookies(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     payload: Value,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.update_source_cookie(&payload)
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.service
+            .update_source_cookie(&payload)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn test_source_cookie(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     source_id: String,
     city: Option<String>,
     keyword: Option<String>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let c = city.unwrap_or_else(|| "福州".to_string());
     let kw = keyword.unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.test_source_cookie(&source_id, &c, &kw)
+    run_blocking(move || {
+        rt.service
+            .test_source_cookie(&source_id, &c, &kw)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn verify_beike_access(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     target: String,
     city: Option<String>,
     keyword: Option<String>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.verify_beike_access(&target, city.as_deref().unwrap_or(""), keyword.as_deref().unwrap_or(""))
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        Ok(rt.verify_beike_access_payload(
+            &target,
+            city.as_deref().unwrap_or(""),
+            keyword.as_deref().unwrap_or(""),
+        ))
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn probe_sources(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     city: String,
     keyword: String,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.probe_sources(&city, &keyword)
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.service
+            .probe_sources(&city, &keyword)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn sync_market_history(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     force: Option<bool>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let f = force.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || {
-        svc.sync_market_price_history(f).map_err(|e| e.to_string())
+    run_blocking(move || {
+        rt.service
+            .sync_market_price_history(f)
+            .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn get_schedule_status(state: State<'_, AppState>) -> Result<Value, String> {
-    let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut st = get_windows_task_status(&paths);
-        if let Some(obj) = st.as_object_mut() {
-            obj.insert("recent_logs".into(), json!(read_recent_logs(&paths, 60)));
-        }
-        Ok(st)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn get_schedule_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || Ok(rt.schedule_status_payload())).await
 }
 
 #[tauri::command]
-async fn manage_schedule(state: State<'_, AppState>, payload: Value) -> Result<Value, String> {
+async fn manage_schedule(state: State<'_, AppRuntime>, payload: Value) -> Result<Value, String> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("install");
-        let res = match action {
-            "install" => install_windows_task(
-                &paths,
-                payload.get("time").and_then(|v| v.as_str()).unwrap_or("09:30"),
-                payload
-                    .get("include_logon_catchup")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true),
-            ),
-            "uninstall" => uninstall_windows_task(),
-            "run-now" => trigger_windows_task_now(),
-            other => return Err(format!("不支持的定时任务动作: {other}")),
-        };
-        Ok(res)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    run_blocking(move || manage_schedule_action(&paths, &payload)).await
 }
 
 #[tauri::command]
-async fn cmd_get_desktop_status(state: State<'_, AppState>) -> Result<Value, String> {
+async fn cmd_get_desktop_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(get_desktop_status(&paths)))
-        .await
-        .map_err(|e| e.to_string())?
+    run_blocking(move || Ok(get_desktop_status(&paths))).await
 }
 
 #[tauri::command]
 async fn manage_desktop_shortcut(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     payload: Value,
 ) -> Result<Value, String> {
     let paths = state.paths.clone();
-    tauri::async_runtime::spawn_blocking(move || manage_desktop_shortcut_action(&paths, &payload))
-    .await
-    .map_err(|e| e.to_string())?
+    run_blocking(move || manage_desktop_shortcut_action(&paths, &payload)).await
 }
 
 #[tauri::command]
 async fn export_data(
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
     format: Option<String>,
     community_id: Option<i64>,
     days: Option<i64>,
 ) -> Result<Value, String> {
-    let svc = Arc::clone(&state.service);
+    let rt = state.inner().clone();
     let fmt = format.unwrap_or_else(|| "csv".to_string());
     let d = days.unwrap_or(365);
-    tauri::async_runtime::spawn_blocking(move || {
-        let content = svc
-            .export_data(&fmt, community_id, d)
-            .map_err(|e| e.to_string())?;
-        let filename = if fmt.eq_ignore_ascii_case("json") {
-            "home_viewer_export.json"
-        } else {
-            "home_viewer_export.csv"
-        };
-        Ok(json!({ "filename": filename, "content": content }))
+    run_blocking(move || {
+        rt.export_payload(&fmt, community_id, d)
+            .map(ExportPayload::into_json)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -522,127 +379,50 @@ fn window_toggle_pin(window: tauri::WebviewWindow) -> Result<bool, String> {
 
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
-    let url = url::Url::parse(&url).map_err(|_| "无效的网页地址".to_string())?;
-    if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
-        return Err("仅允许打开 HTTP/HTTPS 链接".to_string());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-
-        let address: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
-        // Pass the URL as one document to the registered browser. It may contain
-        // percent-encoded Chinese or query parameters and is never a shell command.
-        let result = unsafe {
-            ShellExecuteW(null_mut(), null(), address.as_ptr(), null(), null(), SW_SHOWNORMAL)
-        } as isize;
-        if result <= 32 {
-            return Err(format!("无法打开系统浏览器（Windows 错误 {result}）"));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url.as_str())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url.as_str())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    crate::shortcuts::open_external_url(&url)
 }
 
 #[tauri::command]
-async fn get_app_update_status(state: State<'_, AppState>) -> Result<Value, String> {
+async fn get_app_update_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
     Ok(json!(state.updater.status()))
 }
 
 #[tauri::command]
-async fn check_app_update(state: State<'_, AppState>) -> Result<Value, String> {
-    let updater = Arc::clone(&state.updater);
-    tauri::async_runtime::spawn_blocking(move || {
-        updater
-            .check()
-            .map(|st| json!(st))
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+async fn check_app_update(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.updater.check().map(|st| json!(st)).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
-async fn download_app_update(state: State<'_, AppState>) -> Result<Value, String> {
-    let updater = Arc::clone(&state.updater);
-    tauri::async_runtime::spawn_blocking(move || {
-        updater
+async fn download_app_update(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.updater
             .download()
             .map(|st| json!(st))
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn install_app_update(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, AppRuntime>,
 ) -> Result<Value, String> {
-    let updater = Arc::clone(&state.updater);
-    let status = tauri::async_runtime::spawn_blocking(move || {
-        updater.install().map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let need_exit = status.restart_required;
-    let payload = json!(status);
-    if need_exit {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            app.exit(0);
-        });
-    }
-    Ok(payload)
+    let rt = state.inner().clone();
+    run_blocking(move || rt.install_update_and_schedule_exit(move || app.exit(0))).await
 }
 
 pub fn run_desktop_app(paths: AppPaths) {
-    let service = Arc::new(
-        HomeViewerService::new(paths.clone()).expect("failed to initialize HomeViewerService"),
-    );
-    let _ = service.ensure_default_watchlist();
-    if let Ok(recovered) =
-        service.recover_stale_sync_runs(crate::db::SyncRecoveryPolicy::InterruptInteractiveAndStale)
-    {
-        if !recovered.is_empty() {
-            println!(
-                "[home-viewer] Recovered {} interrupted sync run(s): {:?}",
-                recovered.len(),
-                recovered
-            );
-        }
-    }
-    let comm_count = service.db.list_communities(false).map(|v| v.len()).unwrap_or(0);
-    println!("[home-viewer] Desktop mode started (Tauri v2 frameless WebView2)");
-    println!("[home-viewer] Database: {}", paths.db_path.display());
-    println!("[home-viewer] Watchlist: {comm_count} communities");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
-    let updater = UpdateManager::new(paths.clone());
+    let runtime = AppRuntime::bootstrap(
+        paths,
+        "Desktop mode started (Tauri v2 frameless WebView2)",
+    )
+    .expect("failed to initialize HomeViewerService");
 
     tauri::Builder::default()
-        .manage(AppState {
-            service,
-            coordinator,
-            updater,
-            paths,
-        })
+        .manage(runtime)
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_focus();

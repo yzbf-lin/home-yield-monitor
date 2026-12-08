@@ -1,10 +1,11 @@
 use crate::analytics::norm_name;
 use regex::Regex;
 use scraper::ElementRef;
+use serde_json::Value;
 use std::sync::LazyLock;
 
-pub static RE_WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
-pub static RE_FLOAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
+static RE_WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+static RE_FLOAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)").unwrap());
 pub static RE_AREA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(?:㎡|m²|平方米|平米|平)").unwrap());
 pub static RE_ROOMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+室\d*厅?\d*卫?)").unwrap());
@@ -37,6 +38,21 @@ pub fn parse_float(text: &str) -> Option<f64> {
 pub fn parse_comma_float(text: &str) -> Option<f64> {
     let cleaned = text.replace(',', "");
     parse_float(&cleaned)
+}
+
+pub(crate) fn json_id(obj: &Value, key: &str) -> Option<String> {
+    match obj.get(key)? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 pub fn percent_encode_utf8(s: &str) -> String {

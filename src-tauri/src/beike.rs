@@ -1,14 +1,18 @@
+pub(crate) mod session;
+
 use crate::analytics::round_digits;
 use crate::cities::CityInfo;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::http_client::{safe_beike_listing_url, HttpError, HttpResponse, PoliteHttpClient};
+use crate::http_client::{BlockedReason, HttpError, HttpResponse, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
 use crate::parse_util::{
-    abs_url, elem_text, parse_comma_float, percent_encode_utf8, sel, RE_AREA, RE_ROOMS, RE_YEAR,
+    abs_url, elem_text, json_id, parse_comma_float, percent_encode_utf8, sel, RE_AREA, RE_ROOMS,
+    RE_YEAR,
 };
 use regex::Regex;
 use scraper::{ElementRef, Html};
 use serde_json::{json, Value};
+use session::{safe_beike_listing_url, BeikeSessionManager};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -374,8 +378,8 @@ fn community_cards<'a>(cards: impl IntoIterator<Item = ElementRef<'a>>, city_cod
 const ACCESS_READY: u8 = 0;
 const ACCESS_LOGIN_REQUIRED: u8 = 1;
 const ACCESS_BLOCKED: u8 = 2;
-pub(crate) const BEIKE_CIRCUIT_OPEN: &str = "贝壳已要求安全验证，采集已停止";
-pub(crate) const BEIKE_LOGIN_REQUIRED: &str = "贝壳已要求登录，请更新登录会话";
+const BEIKE_CIRCUIT_OPEN: &str = "贝壳已要求安全验证，采集已停止";
+const BEIKE_LOGIN_REQUIRED: &str = "贝壳已要求登录，请更新登录会话";
 
 fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<String> {
     let base = format!("https://{code}.ke.com/ershoufang/");
@@ -491,14 +495,14 @@ fn verification_count(url: &Url, response: HttpResponse) -> Result<usize, HttpEr
 }
 
 pub(crate) struct BeikeCollector {
-    http: Arc<PoliteHttpClient>,
+    session: BeikeSessionManager,
     access_state: AtomicU8,
 }
 
 impl BeikeCollector {
     pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
-            http,
+            session: BeikeSessionManager::new(http),
             access_state: AtomicU8::new(ACCESS_READY),
         }
     }
@@ -511,8 +515,20 @@ impl BeikeCollector {
         self.access_state.load(Ordering::Relaxed) == ACCESS_LOGIN_REQUIRED
     }
 
-    fn has_cookie(&self) -> bool {
-        self.http.has_platform_cookie("beike")
+    pub(crate) fn set_cookie(&self, cookie: &str) {
+        self.session.set_cookie(cookie);
+    }
+
+    pub(crate) fn has_cookie(&self) -> bool {
+        self.session.has_cookie()
+    }
+
+    pub(crate) fn cookie_meta(&self) -> (bool, String, usize) {
+        self.session.cookie_meta()
+    }
+
+    pub(crate) fn session_mode(&self) -> &'static str {
+        self.session.session_mode()
     }
 
     pub(crate) fn reset_breakers(&self) {
@@ -527,23 +543,29 @@ impl BeikeCollector {
 
     fn check_access(&self) -> Result<(), HttpError> {
         match self.access_state.load(Ordering::Relaxed) {
-            ACCESS_BLOCKED => Err(HttpError::Blocked(BEIKE_CIRCUIT_OPEN.into())),
-            ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired(BEIKE_LOGIN_REQUIRED.into())),
+            ACCESS_BLOCKED => Err(HttpError::Blocked(BlockedReason::local_gate(
+                BEIKE_CIRCUIT_OPEN,
+            ))),
+            ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired(BlockedReason::local_gate(
+                BEIKE_LOGIN_REQUIRED,
+            ))),
             _ => Ok(()),
         }
     }
 
     fn get(&self, url: &str) -> Result<HttpResponse, HttpError> {
         self.check_access()?;
-        self.http.get(url, false).inspect_err(|err| self.record_access_error(err))
+        self.session
+            .get(url)
+            .inspect_err(|err| self.record_access_error(err))
     }
 
     pub(crate) fn verify_public_page(&self, page: &str) -> Result<usize, HttpError> {
         let url = verification_list_url(page)
             .ok_or_else(|| HttpError::Other("贝壳复核需要受支持城市的公开列表页".into()))?;
         self.check_access()?;
-        self.http
-            .verify_beike_page_once(url.as_str())
+        self.session
+            .get_once(url.as_str())
             .and_then(|response| verification_count(&url, response))
             .inspect_err(|err| self.record_access_error(err))
     }
@@ -578,39 +600,25 @@ impl BeikeCollector {
             .and_then(|d| d.get("result").or_else(|| d.get("data").and_then(|dd| dd.get("result"))))
             .and_then(|r| r.as_array())
             .and_then(|a| a.first())
-            .and_then(|top| top.get("communityId"))
-            .and_then(|v| match v {
-                Value::String(s) if !s.is_empty() => Some(s.clone()),
-                Value::Number(n) => Some(n.to_string()),
-                _ => None,
-            });
+            .and_then(|top| json_id(top, "communityId"));
         Ok(id)
     }
 
-    pub(crate) fn fetch_sale_listings(
+    fn fetch_paginated_channel(
         &self,
-        city: &CityInfo,
-        search_keyword: &str,
-    ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        self.check_access()?;
-        let Some(code) = city.lianjia_code.as_deref() else {
-            return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
-        };
-        let keyword = search_keyword.trim();
-        let comm_id = if !keyword.is_empty() && self.has_cookie() {
-            self.lookup_community_id(city, keyword)?
-        } else {
-            None
-        };
+        code: &str,
+        channel: ListingChannel,
+        urls: impl IntoIterator<Item = String>,
+    ) -> Result<(Vec<ListingRecord>, usize), HttpError> {
         let mut seen = HashSet::new();
         let mut dedup = Vec::new();
         let mut pages_fetched = 0usize;
 
-        for url in sale_page_urls(code, keyword, comm_id.as_deref()) {
+        for url in urls {
             match self.get(&url) {
                 Ok(resp) => {
                     pages_fetched += 1;
-                    let items = listing_page(&resp.text, code, ListingChannel::Sale)?;
+                    let items = listing_page(&resp.text, code, channel)?;
                     let mut added = 0usize;
                     for rec in items {
                         if seen.insert(rec.source_listing_id.clone()) {
@@ -631,6 +639,29 @@ impl BeikeCollector {
                 }
             }
         }
+        Ok((dedup, pages_fetched))
+    }
+
+    pub(crate) fn fetch_sale_listings(
+        &self,
+        city: &CityInfo,
+        search_keyword: &str,
+    ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
+        self.check_access()?;
+        let Some(code) = city.lianjia_code.as_deref() else {
+            return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
+        };
+        let keyword = search_keyword.trim();
+        let comm_id = if !keyword.is_empty() && self.has_cookie() {
+            self.lookup_community_id(city, keyword)?
+        } else {
+            None
+        };
+        let (dedup, pages_fetched) = self.fetch_paginated_channel(
+            code,
+            ListingChannel::Sale,
+            sale_page_urls(code, keyword, comm_id.as_deref()),
+        )?;
 
         let meta = json!({
             "source": "ke.com/ershoufang",
@@ -650,36 +681,11 @@ impl BeikeCollector {
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
         };
-        let mut seen = HashSet::new();
-        let mut dedup = Vec::new();
-        let mut pages_fetched = 0usize;
-
-        for page in 1..=2 {
-            let url = rent_page_url(code, search_keyword, page);
-            match self.get(&url) {
-                Ok(resp) => {
-                    pages_fetched += 1;
-                    let items = listing_page(&resp.text, code, ListingChannel::Rent)?;
-                    let mut added = 0usize;
-                    for rec in items {
-                        if seen.insert(rec.source_listing_id.clone()) {
-                            dedup.push(rec);
-                            added += 1;
-                        }
-                    }
-                    if added < 20 {
-                        break;
-                    }
-                }
-                Err(e @ (HttpError::Blocked(_) | HttpError::AuthRequired(_))) => return Err(e),
-                Err(e) => {
-                    if page == 1 {
-                        return Err(e);
-                    }
-                    break;
-                }
-            }
-        }
+        let (dedup, pages_fetched) = self.fetch_paginated_channel(
+            code,
+            ListingChannel::Rent,
+            (1..=2).map(|page| rent_page_url(code, search_keyword, page)),
+        )?;
 
         let meta = json!({
             "source": "zu.ke.com/zufang",

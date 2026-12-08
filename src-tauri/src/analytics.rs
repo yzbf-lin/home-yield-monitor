@@ -1,8 +1,10 @@
-use crate::models::{BenchmarkInfo, Community, DailySnapshot, LianjiaSupplyInfo, ListingRecord};
-use crate::sources::canonical_source_id;
+use crate::models::{
+    canonical_source_id, source_display_name, BenchmarkInfo, Community, DailySnapshot,
+    LianjiaSupplyInfo, ListingRecord,
+};
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 const MIN_AREA_SQM: f64 = 8.0;
@@ -736,4 +738,46 @@ pub fn compute_deltas(latest: Option<&DailySnapshot>, prev: Option<&DailySnapsho
         "rent_unit_pct": rent_unit_pct,
         "payback_years_diff": payback_years_diff,
     })
+}
+
+pub fn compute_source_breakdown(listings: &[ListingRecord]) -> Value {
+    let mut sale_by_src: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut rent_by_src: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+
+    for r in listings {
+        if !r.excluded_reason.is_empty() || r.is_outlier {
+            continue;
+        }
+        let sid = canonical_source_id(&r.source).to_string();
+        if r.listing_type == "sale" {
+            if let Some(u) = r.unit_price_sqm {
+                sale_by_src.entry(sid).or_default().push(u);
+            }
+        } else if r.listing_type == "rent" {
+            if let Some(u) = r.rent_per_sqm_month {
+                rent_by_src.entry(sid).or_default().push(u);
+            }
+        }
+    }
+
+    let mut all_ids: HashSet<String> = HashSet::new();
+    all_ids.extend(sale_by_src.keys().cloned());
+    all_ids.extend(rent_by_src.keys().cloned());
+
+    let mut map = Map::new();
+    for sid in all_ids {
+        let s_vals = sale_by_src.get(&sid);
+        let r_vals = rent_by_src.get(&sid);
+        map.insert(
+            sid.clone(),
+            json!({
+                "label": source_display_name(&sid),
+                "sale_valid": s_vals.map(|v| v.len()).unwrap_or(0),
+                "sale_unit_median": s_vals.and_then(|v| median_of(v)).map(|x| round_digits(x, 1)),
+                "rent_valid": r_vals.map(|v| v.len()).unwrap_or(0),
+                "rent_unit_median": r_vals.and_then(|v| median_of(v)).map(|x| round_digits(x, 2)),
+            }),
+        );
+    }
+    Value::Object(map)
 }

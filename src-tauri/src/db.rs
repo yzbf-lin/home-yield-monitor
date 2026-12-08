@@ -1,10 +1,9 @@
 use crate::config::now_iso;
 use crate::models::{Community, DailySnapshot, ListingRecord, SyncRunRecord};
-use crate::service::{parse_int_vec, parse_opt_f64, parse_str_vec};
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -365,84 +364,13 @@ impl Database {
         .map_err(Into::into)
     }
 
-    pub fn update_community(&self, community_id: i64, fields: &Map<String, Value>) -> Result<Option<Community>> {
-        let Some(mut comm) = self.get_community(community_id)? else {
+    pub fn update_community_record(&self, comm: &Community) -> Result<Option<Community>> {
+        let Some(community_id) = comm.id else {
             return Ok(None);
         };
-
-        if let Some(v) = fields.get("display_name").and_then(|x| x.as_str()) {
-            comm.display_name = v.to_string();
-        }
-        if let Some(v) = fields.get("province").and_then(|x| x.as_str()) {
-            comm.province = v.to_string();
-        }
-        if let Some(v) = fields.get("city").and_then(|x| x.as_str()) {
-            comm.city = v.to_string();
-        }
-        if let Some(v) = fields.get("city_code").and_then(|x| x.as_str()) {
-            comm.city_code = v.to_string();
-        }
-        if let Some(v) = fields.get("district").and_then(|x| x.as_str()) {
-            comm.district = v.to_string();
-        }
-        if let Some(v) = fields.get("search_keyword").and_then(|x| x.as_str()) {
-            comm.search_keyword = v.to_string();
-        }
-        if let Some(v) = fields.get("fang_newcode").and_then(|x| x.as_str()) {
-            comm.fang_newcode = v.to_string();
-        }
-        if let Some(v) = fields.get("source_preference").and_then(|x| x.as_str()) {
-            comm.source_preference = v.trim().to_string();
-        }
-        if let Some(v) = fields.get("match_keywords") {
-            comm.match_keywords = parse_str_vec(Some(v)).unwrap_or_default();
-        }
-        if let Some(v) = fields.get("exclude_keywords") {
-            comm.exclude_keywords = parse_str_vec(Some(v)).unwrap_or_default();
-        }
-        if let Some(v) = fields.get("property_segment").and_then(|x| x.as_str()) {
-            comm.property_segment = v.to_string();
-        }
-        if let Some(v) = fields.get("min_area") {
-            comm.min_area = parse_opt_f64(Some(v));
-        }
-        if let Some(v) = fields.get("max_area") {
-            comm.max_area = parse_opt_f64(Some(v));
-        }
-        if let Some(v) = fields.get("room_counts") {
-            comm.room_counts = parse_int_vec(Some(v)).unwrap_or_default();
-        }
-        if let Some(v) = fields.get("title_include_keywords") {
-            comm.title_include_keywords = parse_str_vec(Some(v)).unwrap_or_default();
-        }
-        if let Some(v) = fields.get("title_exclude_keywords") {
-            comm.title_exclude_keywords = parse_str_vec(Some(v)).unwrap_or_default();
-        }
-        if let Some(v) = fields.get("dedup_similar").and_then(|x| x.as_bool()) {
-            comm.dedup_similar = v;
-        }
-        if let Some(v) = parse_opt_f64(fields.get("sale_discount_pct")) {
-            comm.sale_discount_pct = v;
-        }
-        if let Some(v) = parse_opt_f64(fields.get("vacancy_months")) {
-            comm.vacancy_months = v;
-        }
-        if let Some(v) = parse_opt_f64(fields.get("annual_holding_cost_sqm")) {
-            comm.annual_holding_cost_sqm = v;
-        }
-        if let Some(v) = parse_opt_f64(fields.get("tx_cost_pct")) {
-            comm.tx_cost_pct = v;
-        }
-        if let Some(v) = fields.get("enabled").and_then(|x| x.as_bool()) {
-            comm.enabled = v;
-        }
-        if let Some(v) = fields.get("notes").and_then(|x| x.as_str()) {
-            comm.notes = v.to_string();
-        }
-
         let now = now_iso();
         let conn = self.connect()?;
-        conn.execute(
+        let affected = conn.execute(
             r#"
             UPDATE communities SET
                 display_name=?1, province=?2, city=?3, city_code=?4, district=?5,
@@ -482,6 +410,9 @@ impl Database {
                 community_id,
             ],
         )?;
+        if affected == 0 {
+            return Ok(None);
+        }
         self.get_community(community_id)
     }
 
@@ -1211,31 +1142,17 @@ impl Database {
         Ok(out)
     }
 
-    /// Older telemetry truncated the redirect. Only use a snapshot from the same
-    /// instant and matching error; ambiguous or absent matches have no link.
-    pub(crate) fn legacy_beike_page_at(&self, at: &str, error_prefix: &str) -> Result<Option<String>> {
+    pub(crate) fn snapshot_source_metas_at(&self, fetched_at: &str) -> Result<Vec<Value>> {
         let conn = self.connect()?;
         let mut stmt = conn.prepare("SELECT source_meta_json FROM daily_snapshots WHERE fetched_at = ?1")?;
-        let rows = stmt.query_map([at], |r| r.get::<_, String>(0))?;
-        let mut pages = HashSet::new();
+        let rows = stmt.query_map([fetched_at], |r| r.get::<_, String>(0))?;
+        let mut metas = Vec::new();
         for row in rows {
-            let Ok(meta) = serde_json::from_str::<Value>(&row?) else { continue };
-            for channel in ["rent_fetch", "sale_fetch"] {
-                let Some(attempts) = meta[channel]["attempts"].as_array() else { continue };
-                for attempt in attempts {
-                    if attempt["source"] != "beike" || attempt["status"] != "blocked" {
-                        continue;
-                    }
-                    let Some(error) = attempt["error"].as_str().filter(|s| s.starts_with(error_prefix)) else {
-                        continue;
-                    };
-                    if let Some(page) = crate::http_client::legacy_beike_verification_page(error) {
-                        pages.insert(page);
-                    }
-                }
+            if let Ok(meta) = serde_json::from_str::<Value>(&row?) {
+                metas.push(meta);
             }
         }
-        Ok(if pages.len() == 1 { pages.into_iter().next() } else { None })
+        Ok(metas)
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {

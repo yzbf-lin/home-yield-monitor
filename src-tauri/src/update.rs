@@ -1,4 +1,6 @@
 use crate::config::{now_iso, AppPaths};
+#[cfg(target_os = "windows")]
+use crate::shortcuts::CREATE_NO_WINDOW;
 use anyhow::{anyhow, Result};
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, USER_AGENT};
@@ -27,8 +29,6 @@ const MAX_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 #[cfg(target_os = "windows")]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InstallKind {

@@ -1,244 +1,26 @@
+mod input;
+mod sync;
+
+pub use input::BatchAddItem;
+pub(crate) use input::{parse_batch_add_items, AddCommunityInput};
+pub use sync::{group_communities_for_streaming, SyncCoordinator};
+
 use crate::analytics::{
-    compute_daily_snapshot, compute_deltas, compute_net_yield, mean_of, median_of, round_digits,
-    SnapshotContext,
+    compute_deltas, compute_net_yield, mean_of, median_of, round_digits,
 };
 use crate::cities::resolve_city;
-use crate::config::{append_log, now_iso, today_str, AppPaths};
+use crate::config::{append_log, today_str, AppPaths};
 use crate::db::{Database, SyncRecoveryPolicy};
-use crate::fang::DISCOVERY_SUFFIXES;
 use crate::http_client::PoliteHttpClient;
 use crate::models::{default_cost_params, Community};
-use crate::sources::{
-    compute_source_breakdown, PlatformProgress, RawSourcePool, SourceAlert, SourceConfig,
-    SourceManager,
-};
+use crate::sources::{supports_cookie, HealthState, SourceConfig, SourceManager};
 use anyhow::{anyhow, Result};
-use regex::Regex;
-use serde::{Deserialize, Serialize};
+use input::{infer_search_keyword, CommunityPatch};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::thread;
-
-static RE_PARENS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\([^)]*\)|（[^）]*）").unwrap());
-
-fn infer_search_keyword(name: &str) -> String {
-    let cleaned = RE_PARENS.replace_all(name, "").trim().to_string();
-    for suf in DISCOVERY_SUFFIXES {
-        if let Some(stem) = cleaned.strip_suffix(suf) {
-            if stem.chars().count() >= 2 {
-                return stem.trim().to_string();
-            }
-        }
-    }
-    if cleaned.is_empty() {
-        name.trim().to_string()
-    } else {
-        cleaned
-    }
-}
-
-pub(crate) fn parse_opt_f64(v: Option<&Value>) -> Option<f64> {
-    match v {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-}
-
-pub(crate) fn parse_str_vec(v: Option<&Value>) -> Option<Vec<String>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect(),
-    )
-}
-
-pub(crate) fn parse_int_vec(v: Option<&Value>) -> Option<Vec<i32>> {
-    let arr = v?.as_array()?;
-    Some(
-        arr.iter()
-            .filter_map(|x| {
-                x.as_i64()
-                    .map(|n| n as i32)
-                    .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
-            })
-            .collect(),
-    )
-}
-
-pub(crate) fn parse_batch_add_items(payload: &Value) -> Vec<BatchAddItem> {
-    let Some(raw_items) = payload.get("items").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let mut items = Vec::with_capacity(raw_items.len());
-    for it in raw_items {
-        if let Ok(parsed) = serde_json::from_value::<BatchAddItem>(it.clone()) {
-            items.push(parsed);
-        } else if let Some(s) = it.as_str() {
-            items.push(BatchAddItem {
-                display_name: s.to_string(),
-                district: String::new(),
-                search_keyword: String::new(),
-                fang_newcode: String::new(),
-                property_segment: String::new(),
-                notes: String::new(),
-            });
-        }
-    }
-    items
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct BatchAddItem {
-    pub display_name: String,
-    #[serde(default)]
-    pub district: String,
-    #[serde(default)]
-    pub search_keyword: String,
-    #[serde(default)]
-    pub fang_newcode: String,
-    #[serde(default)]
-    pub property_segment: String,
-    #[serde(default)]
-    pub notes: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AddCommunityInput {
-    pub(crate) city: String,
-    pub(crate) display_name: String,
-    pub(crate) district: String,
-    pub(crate) search_keyword: String,
-    pub(crate) fang_newcode: String,
-    pub(crate) source_preference: String,
-    pub(crate) match_keywords: Option<Vec<String>>,
-    pub(crate) exclude_keywords: Option<Vec<String>>,
-    pub(crate) property_segment: String,
-    pub(crate) min_area: Option<f64>,
-    pub(crate) max_area: Option<f64>,
-    pub(crate) room_counts: Option<Vec<i32>>,
-    pub(crate) title_include_keywords: Option<Vec<String>>,
-    pub(crate) title_exclude_keywords: Option<Vec<String>>,
-    pub(crate) dedup_similar: bool,
-    pub(crate) sale_discount_pct: Option<f64>,
-    pub(crate) vacancy_months: Option<f64>,
-    pub(crate) annual_holding_cost_sqm: Option<f64>,
-    pub(crate) tx_cost_pct: Option<f64>,
-    pub(crate) notes: String,
-    pub(crate) auto_discover: bool,
-}
-
-impl AddCommunityInput {
-    pub(crate) fn from_json(payload: &Value) -> Self {
-        Self {
-            city: payload
-                .get("city")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            display_name: payload
-                .get("display_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            district: payload
-                .get("district")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            search_keyword: payload
-                .get("search_keyword")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            fang_newcode: payload
-                .get("fang_newcode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            source_preference: payload
-                .get("source_preference")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            match_keywords: parse_str_vec(payload.get("match_keywords")),
-            exclude_keywords: parse_str_vec(payload.get("exclude_keywords")),
-            property_segment: payload
-                .get("property_segment")
-                .and_then(|v| v.as_str())
-                .unwrap_or("all")
-                .to_string(),
-            min_area: parse_opt_f64(payload.get("min_area")),
-            max_area: parse_opt_f64(payload.get("max_area")),
-            room_counts: parse_int_vec(payload.get("room_counts")),
-            title_include_keywords: parse_str_vec(payload.get("title_include_keywords")),
-            title_exclude_keywords: parse_str_vec(payload.get("title_exclude_keywords")),
-            dedup_similar: payload
-                .get("dedup_similar")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-            sale_discount_pct: parse_opt_f64(payload.get("sale_discount_pct")),
-            vacancy_months: parse_opt_f64(payload.get("vacancy_months")),
-            annual_holding_cost_sqm: parse_opt_f64(payload.get("annual_holding_cost_sqm")),
-            tx_cost_pct: parse_opt_f64(payload.get("tx_cost_pct")),
-            notes: payload
-                .get("notes")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            auto_discover: payload
-                .get("auto_discover")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-        }
-    }
-}
+use std::sync::Arc;
 
 const SETTING_DATA_SOURCE_CONFIG: &str = "data_source_config";
-
-#[cfg(test)]
-mod beike_cookie_edit_tests {
-    use super::*;
-    use crate::http_client::HttpError;
-
-    #[test]
-    fn saving_a_beike_cookie_preserves_existing_gates_except_changed_login() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = AppPaths {
-            root_dir: dir.path().into(),
-            data_dir: dir.path().into(),
-            db_path: dir.path().join("test.db"),
-            log_dir: dir.path().join("logs"),
-            frontend_dir: dir.path().join("frontend"),
-            exe_path: dir.path().join("test.exe"),
-        };
-        let open = || HomeViewerService::from_db(Database::open(&paths.db_path).unwrap(), paths.clone());
-        let svc = open();
-        let save = |service: &HomeViewerService, value: &str| {
-            service.update_source_cookie(&json!({"source_id":"beike", "cookie":value})).unwrap();
-        };
-        save(&svc, "fixture=a");
-        svc.sources.telemetry.record_error("beike", &HttpError::AuthRequired("401".into()), 1);
-        save(&svc, "Cookie: fixture=a");
-        assert_eq!(svc.sources.telemetry.get_entry_json("beike")["state"], "needs_cookie");
-        save(&svc, "fixture=b");
-        assert_eq!(svc.sources.telemetry.get_entry_json("beike")["state"], "healthy");
-
-        let page = "https://fz.ke.com/ershoufang/";
-        svc.sources.telemetry.record_error("beike", &HttpError::beike_captcha(page), 1);
-        let before = svc.sources.telemetry.export_json();
-        save(&svc, "fixture=c");
-        let restored = open();
-        assert_eq!(restored.sources.telemetry.export_json(), before);
-        save(&restored, "");
-        assert!(!restored.sources.http.has_platform_cookie("beike"));
-        assert_eq!(open().sources.telemetry.export_json(), before);
-    }
-}
 const SETTING_SOURCE_TELEMETRY: &str = "source_health_telemetry";
 const SETTING_SOURCE_COOKIES: &str = "source_cookies";
 
@@ -266,7 +48,7 @@ impl HomeViewerService {
     fn load_persisted_cookies(&self) {
         if let Ok(Some(raw)) = self.db.get_setting(SETTING_SOURCE_COOKIES) {
             if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
-                self.sources.http.load_platform_cookies(&map);
+                self.sources.load_platform_cookies(&map);
             }
         }
     }
@@ -282,17 +64,26 @@ impl HomeViewerService {
     fn restore_source_telemetry(&self, mut val: Value) {
         let entry = &val["entries"]["beike"];
         if entry.get("verification_page").is_none()
-            && matches!(entry["state"].as_str(), Some("circuit_open" | "half_open"))
+            && matches!(
+                entry["state"].as_str().map(HealthState::from_str_lossy),
+                Some(HealthState::CircuitOpen | HealthState::HalfOpen)
+            )
         {
             if let (Some(at), Some(prefix)) = (
                 entry["last_error_at"].as_str(),
                 entry["last_error"].as_str().and_then(|s| s.strip_suffix('…')),
             ) {
                 if entry["last_ok_at"].as_str().unwrap_or("") < at
-                    && crate::http_client::is_legacy_beike_captcha(prefix)
+                    && crate::beike::session::is_legacy_beike_captcha(prefix)
                 {
-                    if let Ok(Some(page)) = self.db.legacy_beike_page_at(at, prefix) {
-                        val["entries"]["beike"]["verification_page"] = json!(page);
+                    if let Ok(metas) = self.db.snapshot_source_metas_at(at) {
+                        if let Some(page) =
+                            crate::beike::session::recover_legacy_verification_page_from_metas(
+                                &metas, prefix,
+                            )
+                        {
+                            val["entries"]["beike"]["verification_page"] = json!(page);
+                        }
                     }
                 }
             }
@@ -416,10 +207,7 @@ impl HomeViewerService {
             .unwrap_or("")
             .trim()
             .to_lowercase();
-        if !matches!(
-            sid.as_str(),
-            "beike" | "xingfuli" | "anjuke" | "wuba" | "fang"
-        ) {
+        if !supports_cookie(&sid) {
             return Err(anyhow!(
                 "不支持为数据源 '{sid}' 配置 Cookie（支持：beike / anjuke / wuba / xingfuli / fang）"
             ));
@@ -429,22 +217,18 @@ impl HomeViewerService {
             .get("cookie")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let mut clean = raw_cookie
-            .replace(['\r', '\n'], "")
-            .trim()
-            .to_string();
-        if clean.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:")) {
-            clean = clean[7..].trim().to_string();
-        }
-        if sid == "beike" && !clean.is_empty() {
-            let mut pairs = clean.split(';').map(str::trim).filter(|p| !p.is_empty()).peekable();
-            if !clean.is_ascii() || pairs.peek().is_none()
-                || pairs.any(|p| cookie_store::RawCookie::parse(p).is_err())
-                || reqwest::header::HeaderValue::from_str(&clean).is_err()
+        let clean = if sid == "beike" {
+            crate::beike::session::validate_beike_cookie_header(raw_cookie)
+                .map_err(|msg| anyhow!("{msg}"))?
+        } else {
+            let mut s = raw_cookie.replace(['\r', '\n'], "").trim().to_string();
+            if s.get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:"))
             {
-                return Err(anyhow!("请输入贝壳请求头中的 Cookie，格式为 name=value，多项用分号分隔"));
+                s = s[7..].trim().to_string();
             }
-        }
+            s
+        };
 
         let mut map: HashMap<String, String> = self
             .db
@@ -468,7 +252,7 @@ impl HomeViewerService {
         self.db
             .set_setting(SETTING_SOURCE_COOKIES, &serde_json::to_string(&map)?)?;
 
-        self.sources.http.set_platform_cookie(&sid, &clean);
+        self.sources.set_platform_cookie(&sid, &clean);
         if sid == "beike" {
             self.sources.beike_login_setting_changed();
         } else {
@@ -510,11 +294,7 @@ impl HomeViewerService {
     }
 
     fn beike_session_mode(&self) -> &'static str {
-        if self.sources.http.has_platform_cookie("beike") {
-            "configured"
-        } else {
-            "guest"
-        }
+        self.sources.beike_session_mode()
     }
 
     pub(crate) fn verify_beike_access(&self, target: &str, city: &str, keyword: &str) -> Value {
@@ -663,8 +443,7 @@ impl HomeViewerService {
         candidates.truncate(18);
         let lj_info = self
             .sources
-            .lianjia
-            .fetch_supply_info(Some(&city_info), &infer_search_keyword(kw));
+            .fetch_lianjia_supply_info(Some(&city_info), &infer_search_keyword(kw));
 
         let suggested = candidates
             .first()
@@ -694,7 +473,6 @@ impl HomeViewerService {
         let eff_limit = limit.clamp(5, 60);
         let raw_items = self
             .sources
-            .fang
             .discover_district_hot_communities(&city_info.fang_code, district_query, eff_limit)
             .map_err(|e| anyhow!("{e}"))?;
 
@@ -895,6 +673,134 @@ impl HomeViewerService {
         }))
     }
 
+    pub fn expand_districts(
+        &self,
+        city: &str,
+        districts_csv: &str,
+        limit: usize,
+        do_sync: bool,
+    ) -> Value {
+        let limit = limit.clamp(5, 50);
+        let mut report = Vec::new();
+        let mut all_added_ids: Vec<i64> = Vec::new();
+
+        for raw_dist in districts_csv.split([',', '，']) {
+            let dist = raw_dist.trim();
+            if dist.is_empty() {
+                continue;
+            }
+            let existing = self.db.list_communities(false).unwrap_or_default();
+            let existing_distinct: HashSet<String> = existing
+                .iter()
+                .filter(|c| c.district.trim() == dist)
+                .map(|c| {
+                    if !c.fang_newcode.is_empty() {
+                        c.fang_newcode.clone()
+                    } else {
+                        c.search_keyword.clone()
+                    }
+                })
+                .collect();
+            let current_n = existing_distinct.len();
+            let need = limit.saturating_sub(current_n);
+            if need == 0 {
+                report.push(json!({
+                    "district": dist,
+                    "before": current_n,
+                    "target": limit,
+                    "added_count": 0,
+                    "status": "already_at_target"
+                }));
+                continue;
+            }
+            let fetch_n = (limit + 14).min(55);
+            match self.discover_district_communities(city, dist, fetch_n) {
+                Ok(disc) => {
+                    let cands = disc
+                        .get("candidates")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let batch_items: Vec<BatchAddItem> = cands
+                        .into_iter()
+                        .filter(|c| {
+                            !c.get("already_monitored")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        })
+                        .take(need)
+                        .map(|c| {
+                            let name = c
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let biz = c.get("bizcircle").and_then(|v| v.as_str()).unwrap_or("");
+                            let yr = c.get("build_year").and_then(|v| v.as_str()).unwrap_or("");
+                            let yr_str = if !yr.is_empty() {
+                                format!("{yr}年")
+                            } else {
+                                String::new()
+                            };
+                            let notes = [biz, yr_str.as_str()]
+                                .into_iter()
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            BatchAddItem {
+                                display_name: name.clone(),
+                                district: dist.to_string(),
+                                search_keyword: name,
+                                fang_newcode: c
+                                    .get("fang_newcode")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                property_segment: "all".to_string(),
+                                notes,
+                            }
+                        })
+                        .collect();
+                    match self.batch_add_communities(city, dist, batch_items, "all") {
+                        Ok(res) => {
+                            if let Some(ids) = res.get("added_ids").and_then(|v| v.as_array()) {
+                                for id in ids.iter().filter_map(|x| x.as_i64()) {
+                                    all_added_ids.push(id);
+                                }
+                            }
+                            report.push(json!({
+                                "district": dist,
+                                "before": current_n,
+                                "target": limit,
+                                "added_count": res.get("added_count"),
+                                "skipped_count": res.get("skipped_count"),
+                            }));
+                        }
+                        Err(e) => report.push(json!({"district": dist, "error": e.to_string()})),
+                    }
+                }
+                Err(e) => report.push(json!({"district": dist, "error": e.to_string()})),
+            }
+        }
+
+        let sync_res = if do_sync && !all_added_ids.is_empty() {
+            match self.sync_subset(Some(all_added_ids.clone()), None, false, "cli_expand", None) {
+                Ok(v) => Some(v),
+                Err(e) => Some(json!({"error": e.to_string()})),
+            }
+        } else {
+            None
+        };
+
+        json!({
+            "city": city,
+            "target_per_district": limit,
+            "total_added": all_added_ids.len(),
+            "districts": report,
+            "sync": sync_res,
+        })
+    }
+
     pub(crate) fn add_community(&self, input: AddCommunityInput) -> Result<Value> {
         let city_info = resolve_city(&input.city)
             .ok_or_else(|| anyhow!("无法识别城市 '{}'，请检查城市名称", input.city))?;
@@ -939,8 +845,7 @@ impl HomeViewerService {
         if input.auto_discover && (eff_newcode.is_empty() || eff_match.is_empty()) {
             if let Ok(found) = self
                 .sources
-                .fang
-                .search_communities(&city_info.fang_code, &eff_search)
+                .search_fang_communities(&city_info.fang_code, &eff_search)
             {
                 if let Some(top) = found.first() {
                     if eff_newcode.is_empty() {
@@ -1034,7 +939,11 @@ impl HomeViewerService {
         }))
     }
 
-    pub(crate) fn update_community_and_recalc(&self, community_id: i64, patch: &Value) -> Result<Value> {
+    pub(crate) fn update_community_and_recalc(
+        &self,
+        community_id: i64,
+        patch: &Value,
+    ) -> Result<Value> {
         let empty = Map::new();
         let fields = patch.as_object().unwrap_or(&empty);
         let need_recalc = [
@@ -1046,9 +955,14 @@ impl HomeViewerService {
         .iter()
         .any(|k| fields.contains_key(*k));
 
+        let mut comm = self
+            .db
+            .get_community(community_id)?
+            .ok_or_else(|| anyhow!("小区不存在"))?;
+        CommunityPatch::from_json(fields).apply_to(&mut comm);
         let updated = self
             .db
-            .update_community(community_id, fields)?
+            .update_community_record(&comm)?
             .ok_or_else(|| anyhow!("小区不存在"))?;
         let recalc = if need_recalc {
             match self.recalculate_net_yield_history(community_id) {
@@ -1106,478 +1020,6 @@ impl HomeViewerService {
             updated += 1;
         }
         Ok(updated)
-    }
-
-    pub fn save_community_snapshot_from_pool(
-        &self,
-        comm: &Community,
-        pool: &RawSourcePool,
-        global_cfg: &SourceConfig,
-        target_date: &str,
-        fetched_at: &str,
-    ) -> Result<Value> {
-        let cid = comm.id.unwrap_or(0);
-        let assembled = self.sources.assemble_for_community(pool, comm, global_cfg);
-
-        let mut errors: Vec<String> = Vec::new();
-        errors.extend(assembled.sale.errors);
-        errors.extend(assembled.rent.errors);
-
-        let mut extra = Map::new();
-        extra.insert("source_strategy".into(), json!(assembled.strategy));
-        extra.insert("sale_fetch".into(), assembled.sale.meta);
-        extra.insert("rent_fetch".into(), assembled.rent.meta);
-        extra.insert("fetch_errors".into(), json!(errors));
-
-        let (mut snap, stored_listings) = compute_daily_snapshot(
-            comm,
-            target_date,
-            fetched_at,
-            assembled.sale.listings,
-            assembled.rent.listings,
-            SnapshotContext {
-                benchmark: assembled.benchmark.as_ref(),
-                lianjia_benchmark: assembled.lianjia.as_ref(),
-                extra_meta: Some(extra),
-            },
-        );
-        let breakdown = compute_source_breakdown(&stored_listings);
-        if let Some(obj) = snap.source_meta.as_object_mut() {
-            obj.insert("source_breakdown".into(), breakdown);
-        }
-        if !errors.is_empty() && snap.error_message.is_empty() {
-            snap.error_message = errors.join("；");
-        }
-
-        if snap.status == "failed" {
-            if let Some(existing) = self.db.get_snapshot(cid, target_date)? {
-                if existing.status == "ok" || existing.status == "partial" {
-                    let warn_msg = if snap.error_message.is_empty() {
-                        "本次重采未获有效样本，已自动保留当日已有正常快照".to_string()
-                    } else {
-                        format!(
-                            "本次重采异常（{}），已自动保留当日已有正常快照",
-                            snap.error_message
-                        )
-                    };
-                    append_log(
-                        &self.paths.daily_log_path(),
-                        "WARN",
-                        &format!("#{cid} ({}): {warn_msg}", comm.display_name),
-                    );
-                    return Ok(json!({
-                        "community_id": cid,
-                        "display_name": comm.display_name,
-                        "snapshot_date": target_date,
-                        "skipped": false,
-                        "preserved_existing": true,
-                        "status": existing.status,
-                        "warning": warn_msg,
-                        "snapshot": existing,
-                    }));
-                }
-            }
-        }
-
-        let saved = self.db.save_snapshot(snap, &stored_listings)?;
-        Ok(json!({
-            "community_id": cid,
-            "display_name": comm.display_name,
-            "snapshot_date": target_date,
-            "skipped": false,
-            "preserved_existing": false,
-            "status": saved.status,
-            "snapshot": saved,
-        }))
-    }
-
-    pub fn sync_community(
-        &self,
-        community_id: i64,
-        force: bool,
-        snapshot_date: Option<&str>,
-    ) -> Result<Value> {
-        self.sync_community_with_progress(community_id, force, snapshot_date, None)
-    }
-
-    fn sync_community_with_progress(
-        &self,
-        community_id: i64,
-        force: bool,
-        snapshot_date: Option<&str>,
-        progress_state: Option<&Arc<Mutex<SyncState>>>,
-    ) -> Result<Value> {
-        let comm = self
-            .db
-            .get_community(community_id)?
-            .ok_or_else(|| anyhow!("小区 ID={community_id} 不存在"))?;
-
-        let target_date = snapshot_date
-            .map(|s| s.to_string())
-            .unwrap_or_else(today_str);
-
-        if !force {
-            if let Some(existing) = self.db.get_snapshot(community_id, &target_date)? {
-                if existing.status == "ok" {
-                    return Ok(json!({
-                        "community_id": community_id,
-                        "display_name": comm.display_name,
-                        "snapshot_date": target_date,
-                        "skipped": true,
-                        "status": "ok",
-                        "snapshot": existing,
-                    }));
-                }
-            }
-        }
-
-        let global_cfg = self.load_source_config();
-        let fetched_at = now_iso();
-        let mut five8_budget_used = 0usize;
-        let pool = self.sources.fetch_batch_separated_with_budget(
-            std::slice::from_ref(&comm),
-            &global_cfg,
-            &mut five8_budget_used,
-            |phase, p_prog, alerts| {
-                if let Some(st_arc) = progress_state {
-                    let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
-                    g.phase = phase.to_string();
-                    g.platform_progress = p_prog.clone();
-                    g.source_alerts = alerts;
-                    g.source_health = self.sources.telemetry.snapshot_summary_json();
-                    g.message = format_live_progress_message(phase, &comm.display_name, &p_prog);
-                }
-            },
-        );
-        self.persist_source_telemetry();
-        self.save_community_snapshot_from_pool(&comm, &pool, &global_cfg, &target_date, &fetched_at)
-    }
-
-    pub fn sync_market_price_history(&self, force: bool) -> Result<Value> {
-        let communities = self.db.list_communities(false)?;
-        let today = today_str();
-        let mut by_city: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-        for c in &communities {
-            by_city
-                .entry((c.city_code.clone(), c.city.clone()))
-                .or_default()
-                .push(c.district.clone());
-        }
-
-        let mut synced_scopes = 0usize;
-        let mut total_points = 0usize;
-        let mut skipped_cities = 0usize;
-
-        for ((city_code, city_name), dists) in by_city {
-            if !force && self.db.has_market_history_today(&city_code, &today).unwrap_or(false) {
-                skipped_cities += 1;
-                continue;
-            }
-            if let Ok(series_list) = self
-                .sources
-                .fang
-                .fetch_market_price_history(&city_code, &dists)
-            {
-                for (scope, label, pts) in series_list {
-                    let n = self.db.upsert_market_price_history(
-                        &city_code,
-                        &city_name,
-                        &scope,
-                        &pts,
-                        &label,
-                    )?;
-                    if n > 0 {
-                        synced_scopes += 1;
-                        total_points += n;
-                    }
-                }
-            }
-        }
-
-        let history = self.db.get_market_price_history(None, 12)?;
-        Ok(json!({
-            "synced_scopes": synced_scopes,
-            "total_points": total_points,
-            "skipped_cities": skipped_cities,
-            "market_price_history": history,
-        }))
-    }
-
-    pub fn sync_all(
-        &self,
-        force: bool,
-        trigger_type: &str,
-        snapshot_date: Option<&str>,
-    ) -> Result<Value> {
-        self.sync_subset(None, None, force, trigger_type, snapshot_date, None)
-    }
-
-    pub fn sync_subset(
-        &self,
-        community_ids: Option<Vec<i64>>,
-        district: Option<&str>,
-        force: bool,
-        trigger_type: &str,
-        snapshot_date: Option<&str>,
-        progress_state: Option<&Arc<Mutex<SyncState>>>,
-    ) -> Result<Value> {
-        self.ensure_default_watchlist()?;
-        let mut communities = self.db.list_communities(true)?;
-        if let Some(ids) = community_ids {
-            let id_set: HashSet<i64> = ids.into_iter().collect();
-            communities.retain(|c| c.id.map(|id| id_set.contains(&id)).unwrap_or(false));
-        } else if let Some(dist) = district {
-            let d = dist.trim();
-            if !d.is_empty() && d != "ALL" {
-                communities.retain(|c| c.district.trim() == d);
-            }
-        }
-        let total_n = communities.len();
-        let run_id = self.db.start_sync_run(trigger_type, total_n)?;
-        let log_path = self.paths.daily_log_path();
-
-        let mut results: Vec<Value> = Vec::new();
-        let mut succeeded = 0usize;
-        let mut failed = 0usize;
-        let date_str = snapshot_date
-            .map(|s| s.to_string())
-            .unwrap_or_else(today_str);
-
-        let mut to_fetch: Vec<Community> = Vec::new();
-        for comm in &communities {
-            let cid = comm.id.unwrap_or(0);
-            if !force {
-                if let Some(existing) = self.db.get_snapshot(cid, &date_str)? {
-                    if existing.status == "ok" {
-                        succeeded += 1;
-                        results.push(json!({
-                            "community_id": cid,
-                            "display_name": comm.display_name,
-                            "snapshot_date": date_str,
-                            "skipped": true,
-                            "status": "ok",
-                            "snapshot": existing,
-                        }));
-                        continue;
-                    }
-                }
-            }
-            to_fetch.push(comm.clone());
-        }
-
-        let groups = group_communities_for_streaming(&to_fetch);
-        let group_total = groups.len();
-        let skipped_n = total_n.saturating_sub(to_fetch.len());
-        append_log(
-            &log_path,
-            "INFO",
-            &format!(
-                "=== Sync Run #{run_id} started (trigger={trigger_type}, force={force}, district={:?}, total={total_n}, skipped={skipped_n}, to_fetch={}, groups={group_total}) ===",
-                district,
-                to_fetch.len()
-            ),
-        );
-
-        let global_cfg = self.load_source_config();
-        let _ = self.db.update_sync_run_progress(run_id, succeeded, failed);
-        if let Some(st_arc) = progress_state {
-            let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
-            g.saved_count = succeeded + failed;
-            g.total_count = total_n;
-        }
-
-        if !groups.is_empty() {
-            let mut five8_budget_used = 0usize;
-
-            for (g_idx, group) in groups.iter().enumerate() {
-                let group_label = if group.len() == 1 {
-                    group[0].display_name.clone()
-                } else {
-                    format!("{} 等 {} 项", group[0].search_keyword, group.len())
-                };
-                let saved_before_group = succeeded + failed;
-
-                let pool = self.sources.fetch_batch_separated_with_budget(
-                    group,
-                    &global_cfg,
-                    &mut five8_budget_used,
-                    |phase, p_prog, alerts| {
-                        if let Some(st_arc) = progress_state {
-                            let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
-                            let header = format!(
-                                "第 {}/{} 组（已入库 {}/{}）· {} · {}",
-                                g_idx + 1,
-                                group_total,
-                                saved_before_group,
-                                total_n,
-                                group_label,
-                                phase
-                            );
-                            g.phase = header.clone();
-                            g.saved_count = saved_before_group;
-                            g.total_count = total_n;
-                            g.platform_progress = p_prog.clone();
-                            g.source_alerts = alerts;
-                            g.source_health = self.sources.telemetry.snapshot_summary_json();
-                            g.message =
-                                format_live_progress_message(&header, &group_label, &p_prog);
-                        }
-                    },
-                );
-
-                let fetched_at = now_iso();
-                let mut group_failed = 0usize;
-                for comm in group {
-                    let cid = comm.id.unwrap_or(0);
-                    match self.save_community_snapshot_from_pool(
-                        comm,
-                        &pool,
-                        &global_cfg,
-                        &date_str,
-                        &fetched_at,
-                    ) {
-                        Ok(res) => {
-                            let st = res
-                                .get("status")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("failed");
-                            if st == "ok" || st == "partial" {
-                                succeeded += 1;
-                            } else {
-                                failed += 1;
-                                group_failed += 1;
-                            }
-                            results.push(res);
-                        }
-                        Err(e) => {
-                            failed += 1;
-                            group_failed += 1;
-                            append_log(
-                                &log_path,
-                                "ERROR",
-                                &format!("Sync failed for #{cid} ({}): {e}", comm.display_name),
-                            );
-                            results.push(json!({
-                                "community_id": cid,
-                                "display_name": comm.display_name,
-                                "snapshot_date": date_str,
-                                "skipped": false,
-                                "status": "failed",
-                                "error": e.to_string(),
-                            }));
-                        }
-                    }
-                }
-
-                self.persist_source_telemetry();
-                let _ = self.db.update_sync_run_progress(run_id, succeeded, failed);
-                if g_idx == 0
-                    || (g_idx + 1) % 5 == 0
-                    || g_idx + 1 == group_total
-                    || group_failed > 0
-                {
-                    append_log(
-                        &log_path,
-                        if group_failed > 0 { "WARN" } else { "INFO" },
-                        &format!(
-                            "[Sync #{run_id}] progress: group {}/{group_total}, saved {}/{total_n} (ok={succeeded}, failed={failed}) · {group_label}",
-                            g_idx + 1,
-                            succeeded + failed,
-                        ),
-                    );
-                }
-                if let Some(st_arc) = progress_state {
-                    let mut g = st_arc.lock().unwrap_or_else(|e| e.into_inner());
-                    g.saved_count = succeeded + failed;
-                    g.total_count = total_n;
-                    g.source_health = self.sources.telemetry.snapshot_summary_json();
-                    g.source_alerts = self.sources.telemetry.recent_alerts(12);
-                    g.phase = format!(
-                        "已实时入库 {}/{} 项（刚完成：{}）",
-                        succeeded + failed,
-                        total_n,
-                        group_label
-                    );
-                }
-            }
-        }
-
-        let run_status = if failed == 0 {
-            "ok"
-        } else if succeeded > 0 {
-            "partial"
-        } else {
-            "failed"
-        };
-
-        let summary_rows: Vec<Value> = results
-            .iter()
-            .map(|r| {
-                let snap = r.get("snapshot");
-                json!({
-                    "community_id": r.get("community_id"),
-                    "display_name": r.get("display_name"),
-                    "status": r.get("status"),
-                    "skipped": r.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "preserved_existing": r.get("preserved_existing").and_then(|v| v.as_bool()).unwrap_or(false),
-                    "annual_yield_pct": snap.and_then(|s| s.get("annual_yield_pct")).cloned().unwrap_or(Value::Null),
-                    "net_annual_yield_pct": snap.and_then(|s| s.get("net_annual_yield_pct")).cloned().unwrap_or(Value::Null),
-                    "sale_unit_median": snap.and_then(|s| s.get("sale_unit_median")).cloned().unwrap_or(Value::Null),
-                    "rent_unit_median": snap.and_then(|s| s.get("rent_unit_median")).cloned().unwrap_or(Value::Null),
-                    "error": r.get("warning").and_then(|v| v.as_str()).or_else(|| r.get("error").and_then(|v| v.as_str())).or_else(|| snap.and_then(|s| s.get("error_message")).and_then(|v| v.as_str())).unwrap_or(""),
-                })
-            })
-            .collect();
-
-        let source_health_snap = self.sources.telemetry.snapshot_summary_json();
-        let summary = json!({
-            "snapshot_date": date_str,
-            "force": force,
-            "source_health": source_health_snap,
-            "results": summary_rows,
-        });
-        self.db
-            .finish_sync_run(run_id, succeeded, failed, run_status, &summary)?;
-        let _ = self.sync_market_price_history(false);
-        for alert in self.sources.telemetry.recent_alerts(5) {
-            if alert.level == "error" || alert.level == "warn" {
-                append_log(
-                    &log_path,
-                    if alert.level == "error" { "WARN" } else { "INFO" },
-                    &format!("[SourceAlert] {}", alert.message),
-                );
-            }
-        }
-        append_log(
-            &log_path,
-            "INFO",
-            &format!(
-                "=== Sync Run #{run_id} finished: status={run_status}, succeeded={succeeded}/{} ===",
-                communities.len()
-            ),
-        );
-
-        Ok(json!({
-            "run_id": run_id,
-            "status": run_status,
-            "total": communities.len(),
-            "succeeded": succeeded,
-            "failed": failed,
-            "source_health": source_health_snap,
-            "results": results,
-        }))
-    }
-
-    pub(crate) fn needs_today_sync(&self) -> Result<bool> {
-        let today = today_str();
-        for comm in self.db.list_communities(true)? {
-            let cid = comm.id.unwrap_or(0);
-            match self.db.get_snapshot(cid, &today)? {
-                Some(s) if s.status != "failed" => {}
-                _ => return Ok(true),
-            }
-        }
-        Ok(false)
     }
 
     pub fn get_overview(&self, history_days: i64) -> Result<Value> {
@@ -1819,7 +1261,13 @@ impl HomeViewerService {
                 .map(|k| match r.get(*k) {
                     None | Some(Value::Null) => String::new(),
                     Some(Value::String(s)) => s.clone(),
-                    Some(Value::Bool(b)) => if *b { "True".to_string() } else { "False".to_string() },
+                    Some(Value::Bool(b)) => {
+                        if *b {
+                            "True".to_string()
+                        } else {
+                            "False".to_string()
+                        }
+                    }
                     Some(v) => v.to_string(),
                 })
                 .collect();
@@ -1830,182 +1278,56 @@ impl HomeViewerService {
     }
 }
 
-fn format_live_progress_message(
-    phase: &str,
-    scope: &str,
-    platforms: &[PlatformProgress],
-) -> String {
-    if platforms.is_empty() {
-        return format!("{phase}（{scope}）");
-    }
-    let parts: Vec<String> = platforms
-        .iter()
-        .map(|p| {
-            let st_tag = match p.state.as_str() {
-                "circuit_open" => "熔断",
-                "degraded" => "降级",
-                "needs_cookie" => "需Cookie",
-                "done" => "完成",
-                _ => "",
-            };
-            if st_tag.is_empty() {
-                format!("{} {}/{}", p.name, p.completed, p.total)
-            } else {
-                format!("{} {}/{}({})", p.name, p.completed, p.total, st_tag)
-            }
-        })
-        .collect();
-    format!("{phase} · {}", parts.join(" | "))
-}
+#[cfg(test)]
+mod beike_cookie_edit_tests {
+    use super::*;
+    use crate::beike::session::beike_captcha_error;
+    use crate::http_client::HttpError;
 
-pub fn group_communities_for_streaming(communities: &[Community]) -> Vec<Vec<Community>> {
-    let mut groups: Vec<Vec<Community>> = Vec::new();
-    let mut key_to_idx: HashMap<(String, String), usize> = HashMap::new();
-    for comm in communities {
-        let key = (
-            comm.city_code.trim().to_lowercase(),
-            comm.search_keyword.trim().to_lowercase(),
+    #[test]
+    fn saving_a_beike_cookie_preserves_existing_gates_except_changed_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            root_dir: dir.path().into(),
+            data_dir: dir.path().into(),
+            db_path: dir.path().join("test.db"),
+            log_dir: dir.path().join("logs"),
+            frontend_dir: dir.path().join("frontend"),
+            exe_path: dir.path().join("test.exe"),
+        };
+        let open =
+            || HomeViewerService::from_db(Database::open(&paths.db_path).unwrap(), paths.clone());
+        let svc = open();
+        let save = |service: &HomeViewerService, value: &str| {
+            service
+                .update_source_cookie(&json!({"source_id":"beike", "cookie":value}))
+                .unwrap();
+        };
+        save(&svc, "fixture=a");
+        svc.sources
+            .telemetry
+            .record_error("beike", &HttpError::AuthRequired("401".into()), 1);
+        save(&svc, "Cookie: fixture=a");
+        assert_eq!(
+            svc.sources.telemetry.get_entry_json("beike")["state"],
+            "needs_cookie"
         );
-        if let Some(&idx) = key_to_idx.get(&key) {
-            groups[idx].push(comm.clone());
-        } else {
-            let idx = groups.len();
-            key_to_idx.insert(key, idx);
-            groups.push(vec![comm.clone()]);
-        }
-    }
-    groups
-}
+        save(&svc, "fixture=b");
+        assert_eq!(
+            svc.sources.telemetry.get_entry_json("beike")["state"],
+            "healthy"
+        );
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct SyncState {
-    running: bool,
-    phase: String,
-    message: String,
-    saved_count: usize,
-    total_count: usize,
-    platform_progress: Vec<PlatformProgress>,
-    source_alerts: Vec<SourceAlert>,
-    source_health: Value,
-    last_error: String,
-    last_result: Option<Value>,
-}
-
-struct SyncRunningGuard {
-    state: Arc<Mutex<SyncState>>,
-    service: Arc<HomeViewerService>,
-    completed: bool,
-}
-
-impl Drop for SyncRunningGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.running {
-                guard.running = false;
-                if guard.last_error.is_empty() {
-                    guard.last_error = "后台同步线程异常中断".to_string();
-                }
-                guard.phase.clear();
-                guard.message.clear();
-                guard.source_health = self.service.sources.telemetry.snapshot_summary_json();
-                guard.source_alerts = self.service.sources.telemetry.recent_alerts(10);
-            }
-        }
-    }
-}
-
-pub(crate) struct SyncCoordinator {
-    service: Arc<HomeViewerService>,
-    state: Arc<Mutex<SyncState>>,
-}
-
-impl SyncCoordinator {
-    pub(crate) fn new(service: Arc<HomeViewerService>) -> Self {
-        Self {
-            service,
-            state: Arc::new(Mutex::new(SyncState::default())),
-        }
-    }
-
-    pub(crate) fn start_async(&self, community_id: Option<i64>, force: bool, trigger_type: &str) -> bool {
-        self.start_async_filtered(community_id, None, None, force, trigger_type)
-    }
-
-    pub(crate) fn start_async_filtered(
-        &self,
-        community_id: Option<i64>,
-        district: Option<String>,
-        community_ids: Option<Vec<i64>>,
-        force: bool,
-        trigger_type: &str,
-    ) -> bool {
-        {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.running {
-                return false;
-            }
-            guard.running = true;
-            guard.last_error.clear();
-            guard.saved_count = 0;
-            guard.total_count = 0;
-            guard.platform_progress.clear();
-            guard.phase = "正在规划分平台采集任务…".to_string();
-            guard.message = if let Some(cid) = community_id {
-                format!("正在分平台采集小区 #{cid}...")
-            } else if let Some(ref ids) = community_ids {
-                format!("正在分平台采集新加入的 {} 个小区...", ids.len())
-            } else if let Some(ref dist) = district {
-                format!("正在分平台采集 {dist} 全部启用小区...")
-            } else {
-                "正在分平台采集全部启用小区...".to_string()
-            };
-        }
-
-        let svc = Arc::clone(&self.service);
-        let st = Arc::clone(&self.state);
-        let trig = trigger_type.to_string();
-
-        thread::spawn(move || {
-            let mut run_guard = SyncRunningGuard {
-                state: Arc::clone(&st),
-                service: Arc::clone(&svc),
-                completed: false,
-            };
-            let res = if let Some(cid) = community_id {
-                svc.sync_community_with_progress(cid, force, None, Some(&st))
-            } else {
-                svc.sync_subset(
-                    community_ids,
-                    district.as_deref(),
-                    force,
-                    &trig,
-                    None,
-                    Some(&st),
-                )
-            };
-            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-            match res {
-                Ok(v) => guard.last_result = Some(v),
-                Err(e) => guard.last_error = e.to_string(),
-            }
-            guard.source_health = svc.sources.telemetry.snapshot_summary_json();
-            guard.source_alerts = svc.sources.telemetry.recent_alerts(10);
-            guard.running = false;
-            guard.phase.clear();
-            guard.message.clear();
-            run_guard.completed = true;
-        });
-        true
-    }
-
-    pub(crate) fn status(&self) -> SyncState {
-        let mut snap = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if !snap.running {
-            self.service.refresh_telemetry_if_newer_in_db();
-        }
-        snap.source_health = self.service.sources.telemetry.snapshot_summary_json();
-        snap.source_alerts = self.service.sources.telemetry.recent_alerts(10);
-        snap
+        let page = "https://fz.ke.com/ershoufang/";
+        svc.sources
+            .telemetry
+            .record_error("beike", &beike_captcha_error(page), 1);
+        let before = svc.sources.telemetry.export_json();
+        save(&svc, "fixture=c");
+        let restored = open();
+        assert_eq!(restored.sources.telemetry.export_json(), before);
+        save(&restored, "");
+        assert!(!restored.sources.has_platform_cookie("beike"));
+        assert_eq!(open().sources.telemetry.export_json(), before);
     }
 }

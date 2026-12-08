@@ -401,25 +401,28 @@ pub(crate) struct Fc917Collector {
 }
 
 impl Fc917Collector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             http,
             blocked: AtomicBool::new(false),
         }
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.blocked.load(Ordering::Relaxed)
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.blocked.store(false, Ordering::Relaxed);
     }
 
-    pub fn fetch_sale_listings(
+    fn fetch_paginated_listings(
         &self,
         fc917_code: &str,
         search_keyword: &str,
+        path_prefix: &str,
+        meta_source: &str,
+        parse_page: fn(&str, &str) -> (Vec<ListingRecord>, bool),
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
         if self.is_blocked() {
             return Err(HttpError::Blocked("917fc circuit breaker open".into()));
@@ -432,14 +435,14 @@ impl Fc917Collector {
 
         for page in 1..=2 {
             let url = if page == 1 {
-                format!("https://{host}/sell/?k={kw_q}")
+                format!("https://{host}/{path_prefix}/?k={kw_q}")
             } else {
-                format!("https://{host}/sell/pn{page}/?k={kw_q}")
+                format!("https://{host}/{path_prefix}/pn{page}/?k={kw_q}")
             };
             match self.http.get(&url, false) {
                 Ok(resp) => {
                     pages_fetched += 1;
-                    let (items, has_next) = parse_917_sell_page(&resp.text, &host);
+                    let (items, has_next) = parse_page(&resp.text, &host);
                     let mut added = 0usize;
                     for rec in items {
                         if seen.insert(rec.source_listing_id.clone()) {
@@ -465,7 +468,7 @@ impl Fc917Collector {
         }
 
         let meta = json!({
-            "source": "917fc/sell",
+            "source": meta_source,
             "host": host,
             "pages_fetched": pages_fetched,
             "unique_fetched": dedup.len(),
@@ -473,65 +476,36 @@ impl Fc917Collector {
         Ok((dedup, meta))
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
         fc917_code: &str,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
-        if self.is_blocked() {
-            return Err(HttpError::Blocked("917fc circuit breaker open".into()));
-        }
-        let host = format!("{fc917_code}.917fc.com");
-        let kw_q = percent_encode_utf8(search_keyword.trim());
-        let mut seen = HashSet::new();
-        let mut dedup = Vec::new();
-        let mut pages_fetched = 0usize;
-
-        const WHOLE_UNIT_RENT_FILTER: &str = "f1";
-        for page in 1..=2 {
-            let url = if page == 1 {
-                format!("https://{host}/chuzu/{WHOLE_UNIT_RENT_FILTER}/?k={kw_q}")
-            } else {
-                format!("https://{host}/chuzu/{WHOLE_UNIT_RENT_FILTER}/pn{page}/?k={kw_q}")
-            };
-            match self.http.get(&url, false) {
-                Ok(resp) => {
-                    pages_fetched += 1;
-                    let (items, has_next) = parse_917_chuzu_page(&resp.text, &host);
-                    let mut added = 0usize;
-                    for rec in items {
-                        if seen.insert(rec.source_listing_id.clone()) {
-                            dedup.push(rec);
-                            added += 1;
-                        }
-                    }
-                    if added == 0 || !has_next {
-                        break;
-                    }
-                }
-                Err(HttpError::Blocked(msg)) => {
-                    self.blocked.store(true, Ordering::Relaxed);
-                    return Err(HttpError::Blocked(msg));
-                }
-                Err(e) => {
-                    if page == 1 {
-                        return Err(e);
-                    }
-                    break;
-                }
-            }
-        }
-
-        let meta = json!({
-            "source": "917fc/chuzu",
-            "host": host,
-            "pages_fetched": pages_fetched,
-            "unique_fetched": dedup.len(),
-        });
-        Ok((dedup, meta))
+        self.fetch_paginated_listings(
+            fc917_code,
+            search_keyword,
+            "sell",
+            "917fc/sell",
+            parse_917_sell_page,
+        )
     }
 
-    pub fn search_communities(&self, fc917_code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
+    pub(crate) fn fetch_rent_listings(
+        &self,
+        fc917_code: &str,
+        search_keyword: &str,
+    ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
+        const WHOLE_UNIT_RENT_PATH: &str = "chuzu/f1";
+        self.fetch_paginated_listings(
+            fc917_code,
+            search_keyword,
+            WHOLE_UNIT_RENT_PATH,
+            "917fc/chuzu",
+            parse_917_chuzu_page,
+        )
+    }
+
+    pub(crate) fn search_communities(&self, fc917_code: &str, keyword: &str) -> Result<Vec<Value>, HttpError> {
         if self.is_blocked() {
             return Err(HttpError::Blocked("917fc circuit breaker open".into()));
         }
@@ -550,7 +524,7 @@ impl Fc917Collector {
         }
     }
 
-    pub fn fetch_benchmark(
+    pub(crate) fn fetch_benchmark(
         &self,
         fc917_code: &str,
         keyword: &str,

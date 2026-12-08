@@ -1,6 +1,6 @@
 use home_viewer_lib::analytics::{
-    compute_daily_snapshot, compute_deltas, compute_net_yield, filter_and_flag_listings,
-    matches_community, SnapshotContext,
+    compute_daily_snapshot, compute_deltas, compute_net_yield, compute_source_breakdown,
+    filter_and_flag_listings, matches_community, SnapshotContext,
 };
 use home_viewer_lib::anjuke::{parse_anjuke_community_page, parse_anjuke_rent_page};
 use home_viewer_lib::cities::{count_cities_for_source, list_cities, resolve_city};
@@ -17,7 +17,7 @@ use home_viewer_lib::five_i_five_j::{
 use home_viewer_lib::models::{Community, DailySnapshot, ListingRecord};
 use home_viewer_lib::presets::install_fuzhou_core_preset;
 use home_viewer_lib::service::HomeViewerService;
-use home_viewer_lib::sources::{compute_source_breakdown, SourceConfig};
+use home_viewer_lib::sources::SourceConfig;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
@@ -1043,8 +1043,8 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
 
     let db2 = Database::open(&db_path).unwrap();
     let svc2 = HomeViewerService::from_db(db2, paths);
-    assert!(svc2.sources.http.has_platform_cookie("beike"));
-    assert!(!svc2.sources.http.has_platform_cookie("anjuke"));
+    assert!(svc2.sources.has_platform_cookie("beike"));
+    assert!(!svc2.sources.has_platform_cookie("anjuke"));
 
     let st2 = svc2
         .update_source_cookie(&serde_json::json!({
@@ -1052,7 +1052,7 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
             "cookie": ""
         }))
         .unwrap();
-    assert!(!svc2.sources.http.has_platform_cookie("beike"));
+    assert!(!svc2.sources.has_platform_cookie("beike"));
     let bk_cat2 = st2["sources"]
         .as_array()
         .unwrap()
@@ -1096,7 +1096,7 @@ fn test_core_first_beike_xingfuli_with_supplement_fallback() {
     assert_eq!(&plan_no_ck.sources[..2], &["beike", "xingfuli"]);
     assert_eq!(plan_no_ck.sources[2], "fang");
 
-    svc.sources.http.set_platform_cookie("beike", "lianjia_token=2.00test_cookie");
+    svc.sources.set_platform_cookie("beike", "lianjia_token=2.00test_cookie");
     let plan_ck = svc
         .sources
         .plan_sources(&cfg, "core_first", Some(&fz));

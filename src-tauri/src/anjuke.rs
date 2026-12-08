@@ -3,8 +3,8 @@ use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
 use crate::http_client::{HttpError, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
 use crate::parse_util::{
-    abs_url, clean_text, elem_text, extract_balanced_json_after, parse_float, percent_encode_utf8,
-    pick_best_candidate, sel, RE_AREA, RE_ROOMS,
+    abs_url, clean_text, elem_text, extract_balanced_json_after, json_id, parse_float,
+    percent_encode_utf8, pick_best_candidate, sel, RE_AREA, RE_ROOMS,
 };
 use regex::Regex;
 use scraper::Html;
@@ -165,10 +165,16 @@ pub fn parse_58_anjuke_sale_page(
 }
 
 pub fn parse_anjuke_rent_page(html: &str, city_code: &str) -> Vec<ListingRecord> {
-    parse_anjuke_rent_page_with_source(html, city_code, "anjuke_zu", "ajk_", "m.anjuke.com")
+    parse_anjuke_rent_page_with_source(
+        html,
+        city_code,
+        ANJUKE_SPEC.rent_source_tag,
+        ANJUKE_SPEC.rent_id_prefix,
+        ANJUKE_SPEC.base_host,
+    )
 }
 
-pub fn parse_anjuke_rent_page_with_source(
+fn parse_anjuke_rent_page_with_source(
     html: &str,
     city_code: &str,
     source_tag: &str,
@@ -195,18 +201,9 @@ pub fn parse_anjuke_rent_page_with_source(
     let mut records = Vec::new();
 
     for item in infolist {
-        let id_str = item
-            .get("houseId")
-            .or_else(|| item.get("infoId"))
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        if id_str.is_empty() {
+        let Some(id_str) = json_id(item, "houseId").or_else(|| json_id(item, "infoId")) else {
             continue;
-        }
+        };
         let lid = format!("{id_prefix}{id_str}");
         if !seen.insert(lid.clone()) {
             continue;
@@ -261,8 +258,6 @@ pub fn parse_anjuke_rent_page_with_source(
                 .and_then(|c| c[1].parse::<f64>().ok());
         }
 
-        // subTitle format is typically "1室·48.67㎡·中海寰宇天下(商住楼)·高新区"
-        // so first non-room/non-area token is community name, last is district/bizcircle
         let community_label = remaining.first().cloned().unwrap_or_default();
 
         let rent_per_sqm_month = match (monthly_rent, area_sqm) {
@@ -308,8 +303,52 @@ pub fn parse_anjuke_rent_page_with_source(
     records
 }
 
+pub(crate) struct Five8SiteSpec {
+    site_id: &'static str,
+    source_label: &'static str,
+    base_host: &'static str,
+    sale_path: &'static str,
+    rent_path: &'static str,
+    community_path: &'static str,
+    sale_source_tag: &'static str,
+    sale_id_prefix: &'static str,
+    rent_source_tag: &'static str,
+    rent_id_prefix: &'static str,
+}
+
+pub(crate) static ANJUKE_SPEC: Five8SiteSpec = Five8SiteSpec {
+    site_id: "anjuke",
+    source_label: "安居客",
+    base_host: "m.anjuke.com",
+    sale_path: "sale",
+    rent_path: "rent",
+    community_path: "community",
+    sale_source_tag: "anjuke_esf",
+    sale_id_prefix: "ajk_s_",
+    rent_source_tag: "anjuke_zu",
+    rent_id_prefix: "ajk_",
+};
+
+pub(crate) static WUBA_SPEC: Five8SiteSpec = Five8SiteSpec {
+    site_id: "wuba",
+    source_label: "58同城",
+    base_host: "m.58.com",
+    sale_path: "ershoufang",
+    rent_path: "zufang",
+    community_path: "xiaoqu",
+    sale_source_tag: "wuba_esf",
+    sale_id_prefix: "wuba_s_",
+    rent_source_tag: "wuba_zu",
+    rent_id_prefix: "wuba_r_",
+};
+
 pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
+    parse_58_family_community_page(html, &ANJUKE_SPEC)
+}
+
+fn parse_58_family_community_page(html: &str, spec: &Five8SiteSpec) -> Vec<Value> {
     let doc = Html::parse_document(html);
+    let origin = format!("https://{}", spec.base_host);
 
     let mut out = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -323,7 +362,7 @@ pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
         if cid.is_empty() || !seen_ids.insert(cid.clone()) {
             continue;
         }
-        let url = abs_url(href, "https://m.anjuke.com");
+        let url = abs_url(href, &origin);
 
         let full_text = elem_text(card, " ");
         let name = card
@@ -360,7 +399,8 @@ pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
         let bizcircle = tokens.get(2).copied().unwrap_or("").to_string();
 
         out.push(json!({
-            "source": "anjuke",
+            "source": spec.site_id,
+            "source_label": spec.source_label,
             "id": cid,
             "name": name,
             "district": district,
@@ -376,53 +416,64 @@ pub fn parse_anjuke_community_page(html: &str) -> Vec<Value> {
     out
 }
 
-pub(crate) struct AnjukeCollector {
+pub(crate) struct Five8FamilyCollector {
     http: Arc<PoliteHttpClient>,
+    spec: &'static Five8SiteSpec,
     sale_blocked: AtomicBool,
     rent_blocked: AtomicBool,
 }
 
-impl AnjukeCollector {
-    pub fn new(http: Arc<PoliteHttpClient>) -> Self {
+impl Five8FamilyCollector {
+    pub(crate) fn new(http: Arc<PoliteHttpClient>, spec: &'static Five8SiteSpec) -> Self {
         Self {
             http,
+            spec,
             sale_blocked: AtomicBool::new(false),
             rent_blocked: AtomicBool::new(false),
         }
     }
 
-    pub fn is_blocked(&self) -> bool {
+    pub(crate) fn is_blocked(&self) -> bool {
         self.sale_blocked.load(Ordering::Relaxed) && self.rent_blocked.load(Ordering::Relaxed)
     }
 
-    pub fn is_sale_blocked(&self) -> bool {
+    pub(crate) fn is_sale_blocked(&self) -> bool {
         self.sale_blocked.load(Ordering::Relaxed)
     }
 
-    pub fn is_rent_blocked(&self) -> bool {
+    pub(crate) fn is_rent_blocked(&self) -> bool {
         self.rent_blocked.load(Ordering::Relaxed)
     }
 
-    pub fn reset_breakers(&self) {
+    pub(crate) fn reset_breakers(&self) {
         self.sale_blocked.store(false, Ordering::Relaxed);
         self.rent_blocked.store(false, Ordering::Relaxed);
     }
 
-    pub fn fetch_sale_listings(
+    pub(crate) fn fetch_sale_listings(
         &self,
-        anjuke_code: &str,
+        city_code: &str,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
+        let source = format!("{}/{}", self.spec.base_host, self.spec.sale_path);
         if self.is_sale_blocked() {
-            return Err(HttpError::Blocked("m.anjuke.com/sale circuit breaker open".into()));
+            return Err(HttpError::Blocked(format!("{source} circuit breaker open").into()));
         }
         let kw_q = percent_encode_utf8(search_keyword.trim());
-        let url = format!("https://m.anjuke.com/{anjuke_code}/sale/?q={kw_q}");
+        let url = format!(
+            "https://{}/{city_code}/{}/?q={kw_q}",
+            self.spec.base_host, self.spec.sale_path
+        );
         match self.http.get(&url, true) {
             Ok(resp) => {
-                let items = parse_58_anjuke_sale_page(&resp.text, "anjuke_esf", "ajk_s_", "m.anjuke.com");
+                let items = parse_58_anjuke_sale_page(
+                    &resp.text,
+                    self.spec.sale_source_tag,
+                    self.spec.sale_id_prefix,
+                    self.spec.base_host,
+                );
                 let meta = json!({
-                    "source": "m.anjuke.com/sale",
+                    "source": source,
                     "url": url,
                     "unique_fetched": items.len(),
                 });
@@ -436,21 +487,31 @@ impl AnjukeCollector {
         }
     }
 
-    pub fn fetch_rent_listings(
+    pub(crate) fn fetch_rent_listings(
         &self,
-        anjuke_code: &str,
+        city_code: &str,
         search_keyword: &str,
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
+        let source = format!("{}/{}", self.spec.base_host, self.spec.rent_path);
         if self.is_rent_blocked() {
-            return Err(HttpError::Blocked("m.anjuke.com/rent circuit breaker open".into()));
+            return Err(HttpError::Blocked(format!("{source} circuit breaker open").into()));
         }
         let kw_q = percent_encode_utf8(search_keyword.trim());
-        let url = format!("https://m.anjuke.com/{anjuke_code}/rent/?q={kw_q}");
+        let url = format!(
+            "https://{}/{city_code}/{}/?q={kw_q}",
+            self.spec.base_host, self.spec.rent_path
+        );
         match self.http.get(&url, true) {
             Ok(resp) => {
-                let items = parse_anjuke_rent_page(&resp.text, anjuke_code);
+                let items = parse_anjuke_rent_page_with_source(
+                    &resp.text,
+                    city_code,
+                    self.spec.rent_source_tag,
+                    self.spec.rent_id_prefix,
+                    self.spec.base_host,
+                );
                 let meta = json!({
-                    "source": "m.anjuke.com/rent",
+                    "source": source,
                     "url": url,
                     "unique_fetched": items.len(),
                 });
@@ -464,20 +525,23 @@ impl AnjukeCollector {
         }
     }
 
-    pub fn search_communities(
+    pub(crate) fn search_communities(
         &self,
-        anjuke_code: &str,
+        city_code: &str,
         keyword: &str,
     ) -> Result<Vec<Value>, HttpError> {
+        let source = format!("{}/{}", self.spec.base_host, self.spec.community_path);
         if self.is_rent_blocked() {
-            return Err(HttpError::Blocked("m.anjuke.com/community circuit breaker open".into()));
+            return Err(HttpError::Blocked(format!("{source} circuit breaker open").into()));
         }
         let url = format!(
-            "https://m.anjuke.com/{anjuke_code}/community/?q={}",
+            "https://{}/{city_code}/{}/?q={}",
+            self.spec.base_host,
+            self.spec.community_path,
             percent_encode_utf8(keyword.trim())
         );
         match self.http.get(&url, true) {
-            Ok(resp) => Ok(parse_anjuke_community_page(&resp.text)),
+            Ok(resp) => Ok(parse_58_family_community_page(&resp.text, self.spec)),
             Err(HttpError::Blocked(msg)) => {
                 self.rent_blocked.store(true, Ordering::Relaxed);
                 Err(HttpError::Blocked(msg))
@@ -486,12 +550,12 @@ impl AnjukeCollector {
         }
     }
 
-    pub fn fetch_benchmark(
+    pub(crate) fn fetch_benchmark(
         &self,
-        anjuke_code: &str,
+        city_code: &str,
         keyword: &str,
     ) -> Result<Option<BenchmarkInfo>, HttpError> {
-        let items = self.search_communities(anjuke_code, keyword)?;
+        let items = self.search_communities(city_code, keyword)?;
         let Some(top) = pick_best_candidate(
             &items,
             |it| it.get("name").and_then(|v| v.as_str()).unwrap_or(""),
@@ -507,7 +571,7 @@ impl AnjukeCollector {
             build_year: top.get("build_year").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             benchmark_price_sqm: top.get("benchmark_price_sqm").and_then(|v| v.as_f64()),
             source_url: top.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            source: "anjuke".to_string(),
+            source: self.spec.site_id.to_string(),
             ..Default::default()
         }))
     }

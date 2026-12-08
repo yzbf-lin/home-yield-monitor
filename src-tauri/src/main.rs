@@ -7,7 +7,7 @@ use home_viewer_lib::run_desktop_app;
 use home_viewer_lib::scheduler::{
     get_windows_task_status, install_windows_task, trigger_windows_task_now, uninstall_windows_task,
 };
-use home_viewer_lib::service::{BatchAddItem, HomeViewerService};
+use home_viewer_lib::service::HomeViewerService;
 use home_viewer_lib::shortcuts::{
     get_desktop_status, install_desktop_shortcuts, uninstall_desktop_shortcuts,
 };
@@ -173,108 +173,7 @@ fn main() {
             .clamp(5, 50);
         let do_sync = has_flag(&args, "--sync");
         let svc = init_service_or_exit(paths);
-        let mut report = Vec::new();
-        let mut all_added_ids: Vec<i64> = Vec::new();
-
-        for raw_dist in dist_csv.split([',', '，']) {
-            let dist = raw_dist.trim();
-            if dist.is_empty() {
-                continue;
-            }
-            let existing = svc.db.list_communities(false).unwrap_or_default();
-            let existing_distinct: std::collections::HashSet<String> = existing
-                .iter()
-                .filter(|c| c.district.trim() == dist)
-                .map(|c| {
-                    if !c.fang_newcode.is_empty() {
-                        c.fang_newcode.clone()
-                    } else {
-                        c.search_keyword.clone()
-                    }
-                })
-                .collect();
-            let current_n = existing_distinct.len();
-            let need = limit.saturating_sub(current_n);
-            if need == 0 {
-                report.push(serde_json::json!({
-                    "district": dist,
-                    "before": current_n,
-                    "target": limit,
-                    "added_count": 0,
-                    "status": "already_at_target"
-                }));
-                continue;
-            }
-            let fetch_n = (limit + 14).min(55);
-            match svc.discover_district_communities(&city, dist, fetch_n) {
-                Ok(disc) => {
-                    let cands = disc
-                        .get("candidates")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let batch_items: Vec<BatchAddItem> = cands
-                        .into_iter()
-                        .filter(|c| !c.get("already_monitored").and_then(|v| v.as_bool()).unwrap_or(false))
-                        .take(need)
-                        .map(|c| {
-                            let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let biz = c.get("bizcircle").and_then(|v| v.as_str()).unwrap_or("");
-                            let yr = c.get("build_year").and_then(|v| v.as_str()).unwrap_or("");
-                            let yr_str = if !yr.is_empty() { format!("{yr}年") } else { String::new() };
-                            let notes = [biz, yr_str.as_str()]
-                                .into_iter()
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" · ");
-                            BatchAddItem {
-                                display_name: name.clone(),
-                                district: dist.to_string(),
-                                search_keyword: name,
-                                fang_newcode: c.get("fang_newcode").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                property_segment: "all".to_string(),
-                                notes,
-                            }
-                        })
-                        .collect();
-                    match svc.batch_add_communities(&city, dist, batch_items, "all") {
-                        Ok(res) => {
-                            if let Some(ids) = res.get("added_ids").and_then(|v| v.as_array()) {
-                                for id in ids.iter().filter_map(|x| x.as_i64()) {
-                                    all_added_ids.push(id);
-                                }
-                            }
-                            report.push(serde_json::json!({
-                                "district": dist,
-                                "before": current_n,
-                                "target": limit,
-                                "added_count": res.get("added_count"),
-                                "skipped_count": res.get("skipped_count"),
-                            }));
-                        }
-                        Err(e) => report.push(serde_json::json!({"district": dist, "error": e.to_string()})),
-                    }
-                }
-                Err(e) => report.push(serde_json::json!({"district": dist, "error": e.to_string()})),
-            }
-        }
-
-        let sync_res = if do_sync && !all_added_ids.is_empty() {
-            match svc.sync_subset(Some(all_added_ids.clone()), None, false, "cli_expand", None, None) {
-                Ok(v) => Some(v),
-                Err(e) => Some(serde_json::json!({"error": e.to_string()})),
-            }
-        } else {
-            None
-        };
-
-        let out = serde_json::json!({
-            "city": city,
-            "target_per_district": limit,
-            "total_added": all_added_ids.len(),
-            "districts": report,
-            "sync": sync_res,
-        });
+        let out = svc.expand_districts(&city, &dist_csv, limit, do_sync);
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
         return;
     }
