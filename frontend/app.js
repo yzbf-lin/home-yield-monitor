@@ -28,6 +28,8 @@
     sourceDraft: null,
     sourceCatalog: [],
     sourceAlerts: [],
+    beikeAccessCheck: null,
+    cookieTestSource: "",
     updateStatus: null,
     updateOperation: null,
     updatePollTimer: null,
@@ -179,10 +181,46 @@
     return "other";
   }
 
-  function renderSourceBadge(raw) {
+  function renderSourceBadge(raw, compact = false) {
     const cid = canonicalSourceId(raw);
     const label = SOURCE_LABELS[raw] || SOURCE_LABELS[cid] || raw || "未知";
-    return `<span class="source-badge src-${escapeHtml(cid)}">${escapeHtml(label)}</span>`;
+    const xs = compact ? " source-badge-xs" : "";
+    return `<span class="source-badge src-${escapeHtml(cid)}${xs}">${escapeHtml(label)}</span>`;
+  }
+
+  function getSnapshotSources(snap) {
+    const meta = (snap && snap.source_meta) || {};
+    const sale = Array.from(
+      new Set(((meta.sale_fetch && meta.sale_fetch.sources_used) || []).map(canonicalSourceId))
+    );
+    const rent = Array.from(
+      new Set(((meta.rent_fetch && meta.rent_fetch.sources_used) || []).map(canonicalSourceId))
+    );
+    const all = Array.from(new Set([...sale, ...rent]));
+    const tipParts = [];
+    if (sale.length) tipParts.push(`售：${sale.map((id) => SOURCE_LABELS[id] || id).join("+")}`);
+    if (rent.length) tipParts.push(`租：${rent.map((id) => SOURCE_LABELS[id] || id).join("+")}`);
+    return { sale, rent, all, title: tipParts.join(" · ") };
+  }
+
+  function renderSourceListBadges(ids, { compact = false, maxShow = 3, title = "" } = {}) {
+    if (!ids || !ids.length) return "";
+    const pills = ids.slice(0, maxShow).map((id) => renderSourceBadge(id, compact));
+    if (ids.length > maxShow) {
+      const xs = compact ? " source-badge-xs" : "";
+      pills.push(`<span class="source-badge src-other${xs}">+${ids.length - maxShow}</span>`);
+    }
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+    return `<span class="source-badge-group"${titleAttr}>${pills.join("")}</span>`;
+  }
+
+  function renderSnapshotSourceBadges(snap, compact = false) {
+    const info = getSnapshotSources(snap);
+    return renderSourceListBadges(info.all, {
+      compact,
+      maxShow: compact ? 2 : 4,
+      title: info.title,
+    });
   }
 
   const EXCLUDED_LABELS = {
@@ -325,6 +363,13 @@
           sourceId: body.source_id || "",
           city: body.city || null,
           keyword: body.keyword || null,
+        });
+      }
+      if (path === "/api/sources/beike/verify") {
+        return invoke("verify_beike_access", {
+          target: body.target,
+          city: body.city ?? null,
+          keyword: body.keyword ?? null,
         });
       }
       if (path === "/api/sources/probe") {
@@ -904,21 +949,28 @@
     }
   }
 
+  function activeSourcesForStrategy(cfg) {
+    const st = (cfg && cfg.strategy) || "xingfuli";
+    if (DEFAULT_SOURCE_PRIORITY.includes(st)) return [st];
+    return Array.from(new Set((cfg && cfg.enabled_sources) || DEFAULT_SOURCE_PRIORITY));
+  }
+
   function updateTopbarSourcePill(cfg, sources, telemetry) {
     const srcDot = $("sourceDot");
     const srcTxt = $("sourcePillText");
     const btnSrc = $("btnOpenSources");
     if (!cfg || !srcDot || !srcTxt) return;
 
-    const st = cfg.strategy || "core_first";
-    const enabledSet = new Set(cfg.enabled_sources || []);
+    const st = cfg.strategy || "xingfuli";
+    const isSingleSource = DEFAULT_SOURCE_PRIORITY.includes(st);
+    const activeSources = activeSourcesForStrategy(cfg);
     const bySrc = (telemetry && telemetry.by_source) || {};
     const openIds = [];
     const degradedIds = [];
     const loginRequiredIds = [];
     let readyCount = 0;
     let beikeReady = false;
-    for (const sid of enabledSet) {
+    for (const sid of activeSources) {
       const te = bySrc[sid];
       const sObj = (sources || []).find((x) => x.id === sid);
       const h = (te && te.state) || (sObj && sObj.health) || "healthy";
@@ -938,9 +990,16 @@
     srcDot.classList.add(openIds.length > 0 || degradedIds.length > 0 || loginRequiredIds.length > 0 ? "warn" : "on");
     const label = STRATEGY_LABELS[st] || st;
     if (openIds.length > 0) {
-      srcTxt.textContent = `${label}·${openIds.length}源熔断`;
+      srcTxt.textContent = isSingleSource ? `${label}·熔断` : `${label}·${openIds.length}源熔断`;
     } else if (loginRequiredIds.length > 0) {
-      srcTxt.textContent = `${label}·需登录`;
+      if (isSingleSource) {
+        srcTxt.textContent = `${label}·需登录`;
+      } else if (loginRequiredIds.length === 1) {
+        const who = SOURCE_LABELS[loginRequiredIds[0]] || loginRequiredIds[0];
+        srcTxt.textContent = `${label}·${who}需登录`;
+      } else {
+        srcTxt.textContent = `${label}·${loginRequiredIds.length}源需登录`;
+      }
     } else if (degradedIds.length > 0) {
       srcTxt.textContent = `${label}·降级`;
     } else if (st === "core_first") {
@@ -950,7 +1009,9 @@
         st === "auto_fallback" || st === "multi_merge" ? `${label}·${readyCount}源就绪` : `源:${label}`;
     }
     if (btnSrc) {
-      const prioNames = (cfg.priority || []).map((id) => SOURCE_LABELS[id] || id).join(" → ");
+      const scopeDesc = isSingleSource
+        ? `仅使用 ${label}`
+        : `优先级：${(cfg.priority || []).map((id) => SOURCE_LABELS[id] || id).join(" → ")}`;
       const alertPart =
         openIds.length > 0
           ? ` | ⚠️ 已熔断：${openIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
@@ -959,7 +1020,7 @@
           : degradedIds.length > 0
           ? ` | ⚠️ 降级/试探：${degradedIds.map((id) => SOURCE_LABELS[id] || id).join("、")}`
           : " | 就绪数据源运行正常";
-      btnSrc.title = `策略：${label} | 优先级：${prioNames}${alertPart}（点击查看实时遥测与 Cookie）`;
+      btnSrc.title = `策略：${label} | ${scopeDesc}${alertPart}（点击查看实时遥测与 Cookie）`;
     }
   }
 
@@ -1810,7 +1871,7 @@
                 <span class="top-rank-badge ${idx < 3 ? "rank-top" : ""} tabular">${idx + 1}</span>
                 <div class="top-track-info">
                   <div class="top-track-name">${escapeHtml(c.display_name)}</div>
-                  <div class="top-track-sub">${escapeHtml(c.district || c.city)} · 售 ${fmt(s.sale_unit_median, 0)} / 租 ${fmt(s.rent_unit_median, 1)}</div>
+                  <div class="top-track-sub top-track-sub-row"><span>${escapeHtml(c.district || c.city)} · 售 ${fmt(s.sale_unit_median, 0)} / 租 ${fmt(s.rent_unit_median, 1)}</span>${renderSnapshotSourceBadges(s, true)}</div>
                 </div>
                 <div class="top-track-metrics tabular">
                   <div class="top-track-gross">${fmt(s.annual_yield_pct, 2, "%")}</div>
@@ -1958,10 +2019,12 @@
         const s = it.latest || {};
         const ratio = s.price_to_monthly_rent ? `1:${Math.round(s.price_to_monthly_rent)}` : "—";
         const samples = s.sale_count_valid != null ? `${s.sale_count_valid} / ${s.rent_count_valid}` : "未采集";
+        const srcHtml = renderSnapshotSourceBadges(s, true) || '<span style="color:var(--ink-muted)">—</span>';
         return `<tr class="lb-row" data-cid="${c.id}">
           <td class="num-col" style="color:var(--ink-muted)">${idx + 1}</td>
           <td><span class="tag-pill tag-muted">${escapeHtml(c.district || c.city)}</span></td>
           <td><strong>${escapeHtml(c.display_name)}</strong></td>
+          <td>${srcHtml}</td>
           <td class="num-col" style="color:var(--accent);font-weight:700">${fmt(s.annual_yield_pct, 2, "%")}</td>
           <td class="num-col" style="color:var(--river);font-weight:600">${fmt(s.net_annual_yield_pct, 2, "%")}</td>
           <td class="num-col">${ratio}</td>
@@ -2114,6 +2177,8 @@
             ? `售 ${fmt(s.sale_unit_median, 0)} / 租 ${fmt(s.rent_unit_median, 1)}`
             : "点击后可立即采集";
 
+        const srcBadges = renderSnapshotSourceBadges(s, true);
+
         return `<button type="button" class="watch-item ${active} ${paused}" data-cid="${c.id}">
           <div class="watch-top">
             <span class="watch-name">${escapeHtml(c.display_name)}</span>
@@ -2124,7 +2189,10 @@
             <span class="watch-net-tag tabular">${netStr}</span>
           </div>
           <div class="watch-bottom">
-            <span class="tabular">${priceLine}</span>
+            <div class="watch-bottom-meta">
+              <span class="tabular">${priceLine}</span>
+              ${srcBadges}
+            </div>
             ${renderSparklineSvg(it.history_points)}
           </div>
         </button>`;
@@ -2435,9 +2503,17 @@
       return `<circle class="scatter-dot" data-pidx="${idx}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.6" fill="${fill}" fill-opacity="0.82" stroke="var(--dot-stroke)" stroke-width="1.2" />`;
     });
 
+    const srcCounts = new Map();
+    pts.forEach((r) => {
+      const cid = canonicalSourceId(r.source || (type === "sale" ? "fang_esf" : "fang_zu"));
+      srcCounts.set(cid, (srcCounts.get(cid) || 0) + 1);
+    });
+    const srcSummary = Array.from(srcCounts.entries())
+      .map(([cid, cnt]) => `<span class="source-badge src-${escapeHtml(cid)} source-badge-xs">${escapeHtml(SOURCE_LABELS[cid] || cid)} ${cnt}</span>`)
+      .join("");
     const unitLbl = type === "sale" ? "挂牌单价 (元/㎡) vs 面积 (㎡)" : "单位月租 (元/㎡·月) vs 面积 (㎡)";
-    box.innerHTML = `<div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-secondary);margin-bottom:4px">
-      <span>${unitLbl}</span>
+    box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:11.5px;color:var(--ink-secondary);margin-bottom:4px">
+      <span class="top-track-sub-row"><span>${unitLbl}</span>${srcSummary ? `<span class="source-badge-group">${srcSummary}</span>` : ""}</span>
       <span><span style="color:var(--accent)">●</span> 正常参与统计 &nbsp; <span style="color:var(--warn)">●</span> IQR 异常值已标红</span>
     </div>
     <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
@@ -2458,7 +2534,8 @@
             ? `${fmt(r.area_sqm, 1, "㎡")} · ${fmt(r.total_price_wan, 1, "万")}（${fmt(r.unit_price_sqm, 0, " 元/㎡")}）`
             : `${fmt(r.area_sqm, 1, "㎡")} · ${fmt(r.monthly_rent, 0, "元/月")}（${fmt(r.rent_per_sqm_month, 2, " 元/㎡·月")}）`;
         const flag = r.is_outlier ? '<span style="color:var(--warn)"> · IQR 异常值</span>' : "";
-        tip.innerHTML = `<strong>${escapeHtml((r.title || r.community_label || "").slice(0, 30))}</strong><br/>${mainLine}${flag}`;
+        const dotSrc = renderSourceBadge(r.source || (type === "sale" ? "fang_esf" : "fang_zu"), true);
+        tip.innerHTML = `<div class="scatter-tip-head">${dotSrc}<strong>${escapeHtml((r.title || r.community_label || "").slice(0, 26))}</strong></div>${mainLine}${flag}`;
         tip.classList.remove("hidden");
         const rect = box.getBoundingClientRect();
         tip.style.left = `${Math.min(rect.width - 240, Math.max(8, ev.clientX - rect.left + 12))}px`;
@@ -2469,6 +2546,14 @@
         tip.classList.add("hidden");
       });
     });
+  }
+
+  function normalizeListingUrl(raw) {
+    if (!raw) return "";
+    return String(raw).replace(
+      /^https:\/\/m\.xflapp\.com\/([a-z0-9-]+)\/ershoufang\/([^/?#]+?)(?:\.html)?$/i,
+      "https://m.xflapp.com/ershoufang/$1-$2.html"
+    );
   }
 
   function renderListingsAudit() {
@@ -2526,8 +2611,9 @@
         } else if (r.is_outlier) {
           badge = '<span class="tag-pill tag-warn">IQR 异常值</span>';
         }
-        const titleCell = r.url
-          ? `<a class="listing-link" href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(r.title)}">${escapeHtml(r.title || r.source_listing_id)}</a>`
+        const listingUrl = normalizeListingUrl(r.url);
+        const titleCell = listingUrl
+          ? `<a class="listing-link" href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(r.title)}">${escapeHtml(r.title || r.source_listing_id)}</a>`
           : escapeHtml(r.title || r.source_listing_id);
         const srcBadge = renderSourceBadge(r.source || (tab === "sale" ? "fang_esf" : "fang_zu"));
 
@@ -2706,17 +2792,19 @@
     $("detailDedupTag").classList.toggle("hidden", !c.dedup_similar);
     const srcTag = $("detailSourceTag");
     if (srcTag) {
-      const meta = (s && s.source_meta) || {};
-      const usedSet = new Set([
-        ...((meta.sale_fetch && meta.sale_fetch.sources_used) || []),
-        ...((meta.rent_fetch && meta.rent_fetch.sources_used) || []),
-      ]);
-      if (c.source_preference) {
-        srcTag.textContent = `专属源：${STRATEGY_LABELS[c.source_preference] || c.source_preference}`;
+      const srcInfo = getSnapshotSources(s);
+      const badges = renderSourceListBadges(srcInfo.all, { compact: true, maxShow: 4 });
+      if (c.source_preference && badges) {
+        srcTag.innerHTML = `专属 ${escapeHtml(STRATEGY_LABELS[c.source_preference] || c.source_preference)} · ${badges}`;
+        srcTag.title = srcInfo.title || "当前快照实际采集数据源";
         srcTag.classList.remove("hidden");
-      } else if (usedSet.size > 0) {
-        const names = Array.from(usedSet).map((id) => SOURCE_LABELS[id] || id);
-        srcTag.textContent = `数据源：${names.join(" + ")}`;
+      } else if (c.source_preference) {
+        srcTag.textContent = `专属源：${STRATEGY_LABELS[c.source_preference] || c.source_preference}`;
+        srcTag.title = "当前小区专属数据源偏好";
+        srcTag.classList.remove("hidden");
+      } else if (badges) {
+        srcTag.innerHTML = `来源 ${badges}`;
+        srcTag.title = srcInfo.title || "当前快照实际采集数据源";
         srcTag.classList.remove("hidden");
       } else {
         srcTag.classList.add("hidden");
@@ -2744,13 +2832,18 @@
       animateValue($("mNetYield"), s.net_annual_yield_pct, (v) => fmt(v, 2, "%"));
       $("mNetSub").innerHTML = `净回本 ${fmt(s.net_payback_years, 1, " 年")} · <span style="white-space:nowrap">综合成本 ${fmt(s.effective_sale_unit, 0, "元/㎡")}</span>`;
 
+      const srcInfo = getSnapshotSources(s);
+      const saleSrcBadges = renderSourceListBadges(srcInfo.sale, { compact: true, maxShow: 3 });
+      const rentSrcBadges = renderSourceListBadges(srcInfo.rent, { compact: true, maxShow: 3 });
+
       animateValue(
         $("mSaleUnit"),
         s.sale_unit_median,
         (v) => `${fmt(v, 0)}<span class="metric-unit">元/㎡</span>`
       );
       const sDedup = s.sale_count_deduped ? ` · <span style="white-space:nowrap">去重 ${s.sale_count_deduped}</span>` : "";
-      $("mSaleSub").innerHTML = `总价 ${fmt(s.sale_total_median_wan, 1, "万")}（${fmt(s.sale_area_median, 0, "㎡")}）· <span style="white-space:nowrap">有效 ${s.sale_count_valid} 套</span>${sDedup}`;
+      const sSrcPart = saleSrcBadges ? ` · ${saleSrcBadges}` : "";
+      $("mSaleSub").innerHTML = `总价 ${fmt(s.sale_total_median_wan, 1, "万")}（${fmt(s.sale_area_median, 0, "㎡")}）· <span style="white-space:nowrap">有效 ${s.sale_count_valid} 套</span>${sDedup}${sSrcPart}`;
 
       animateValue(
         $("mRentUnit"),
@@ -2758,7 +2851,8 @@
         (v) => `${fmt(v, 2)}<span class="metric-unit">元/㎡·月</span>`
       );
       const rDedup = s.rent_count_deduped ? ` · <span style="white-space:nowrap">去重 ${s.rent_count_deduped}</span>` : "";
-      $("mRentSub").innerHTML = `月租 ${fmt(s.rent_monthly_median, 0, "元")}（${fmt(s.rent_area_median, 0, "㎡")}）· <span style="white-space:nowrap">有效 ${s.rent_count_valid} 套</span>${rDedup}`;
+      const rSrcPart = rentSrcBadges ? ` · ${rentSrcBadges}` : "";
+      $("mRentSub").innerHTML = `月租 ${fmt(s.rent_monthly_median, 0, "元")}（${fmt(s.rent_area_median, 0, "㎡")}）· <span style="white-space:nowrap">有效 ${s.rent_count_valid} 套</span>${rDedup}${rSrcPart}`;
 
       $("tabSaleCnt").textContent = String(s.sale_count_valid);
       $("tabRentCnt").textContent = String(s.rent_count_valid);
@@ -3282,9 +3376,99 @@
     }
   }
 
-  function beikeVerificationAction(page) {
+  function beikeVerificationAction(page, includeAppCheck = false) {
     if (!page) return "";
-    return `<div class="beike-verification"><a class="listing-link btn btn-ghost btn-xs" href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer">打开贝壳原页验证 ↗</a> 如页面要求，请在外部浏览器完成验证。冷却结束后可再次测试房源访问。</div>`;
+    const button = includeAppCheck
+      ? '<button type="button" class="btn btn-glass btn-xs" data-beike-access="last_blocked">用应用验证此页</button>'
+      : "";
+    return `<div class="beike-verification"><a class="listing-link btn btn-ghost btn-xs" href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer">打开贝壳原页验证 ↗</a> ${button} 如页面要求，请在外部浏览器完成验证。冷却结束后可在应用中复测。</div>`;
+  }
+
+  function beikeCheckMessage(res) {
+    const session = res.session_mode === "configured" ? "应用已配置登录 Cookie"
+      : res.session_mode === "guest" ? "应用未配置登录 Cookie" : "";
+    const outcome = res.message || (res.attempted && (res.ok ? `读取到 ${res.fetched_count} 条挂牌` : "访问失败"));
+    return [session, res.attempted === false && "已跳过请求", outcome].filter(Boolean).join(" · ");
+  }
+
+  function renderBeikeAccessCheck() {
+    const isBeike = $("cookieSourceSelect")?.value === "beike";
+    const meta = state.sourceCatalog.find((s) => s.id === "beike");
+    const page = beikeVerificationPage(meta);
+    const check = state.beikeAccessCheck;
+    if (!isBeike && check?.origin === "editor") check.origin = null;
+
+    const editorBtn = $("btnBeikeAccess");
+    if (editorBtn) {
+      editorBtn.classList.toggle("hidden", !isBeike);
+      editorBtn.dataset.beikeAccess = page ? "last_blocked" : "rent";
+      editorBtn.textContent = page ? "用应用验证此页" : "测试整租访问";
+    }
+    document.querySelectorAll("button[data-beike-access]").forEach((button) => {
+      button.disabled = Boolean(check?.pending || state.cookieTestSource);
+    });
+    for (const [origin, id] of [["card", "beikeCardAccessResult"], ["editor", "beikeEditorAccessResult"]]) {
+      const result = $(id);
+      if (!result) continue;
+      if (check?.origin !== origin) {
+        result.className = "cookie-result hidden";
+        result.textContent = "";
+        continue;
+      }
+      result.className = `cookie-result ${check.pending ? "" : check.ok ? "is-ok" : "is-err"}`;
+      result.textContent = check.message;
+      if (origin === "editor" && check.page && check.page === page) {
+        result.insertAdjacentHTML("beforeend", beikeVerificationAction(page));
+      }
+    }
+  }
+
+  async function verifyBeikeAccess(target, origin) {
+    if (state.beikeAccessCheck?.pending || state.cookieTestSource) return;
+    if (origin === "editor" && $("cookieSourceSelect")?.value !== "beike") return;
+    const request = { target };
+    let label = "上次受限的贝壳原页";
+    if (target === "rent") {
+      request.city = ($("probeCity")?.value || "").trim();
+      request.keyword = ($("probeKeyword")?.value || "").trim();
+      if (!request.city) {
+        showToast("请先填写实测城市");
+        $("probeCity")?.focus();
+        return;
+      }
+      label = `${request.city} · ${request.keyword || "全市"} · 整租`;
+    } else if (target !== "last_blocked") {
+      return;
+    }
+    const check = { origin, pending: true, message: `正在从应用中查询${label}…` };
+    state.beikeAccessCheck = check;
+    if (origin === "editor" && $("cookieTestResult")) {
+      $("cookieTestResult").className = "cookie-result hidden";
+      $("cookieTestResult").textContent = "";
+    }
+    syncCookieEditorPanel();
+    try {
+      const res = await api("/api/sources/beike/verify", { method: "POST", body: JSON.stringify(request) });
+      if (state.beikeAccessCheck !== check) return;
+      check.ok = res.attempted === true && res.ok;
+      check.message = `${label} · ${beikeCheckMessage(res)}`;
+      const st = res.source_status;
+      if (st) {
+        state.sourceCatalog = st.sources || state.sourceCatalog;
+        state.sourceAlerts = st.alerts || state.sourceAlerts;
+        if (res.status === "needs_verification") {
+          check.page = beikeVerificationPage(st.sources?.find((s) => s.id === "beike"));
+        }
+        renderSourceModalState();
+        updateTopbarSourcePill(st.config, st.sources, st.telemetry);
+      }
+    } catch (err) {
+      check.ok = false;
+      check.message = `${label} · ${err.message}`;
+    } finally {
+      check.pending = false;
+      syncCookieEditorPanel();
+    }
   }
 
   function renderSourceModalState() {
@@ -3386,7 +3570,8 @@
             <div class="source-row-desc">${escapeHtml(meta.description || "")}</div>
             ${telStrip}
             ${lastErrLine}
-            ${beikeVerificationAction(beikeVerificationPage(meta))}
+            ${beikeVerificationAction(beikeVerificationPage(meta), true)}
+            ${id === "beike" ? '<div class="cookie-result hidden" id="beikeCardAccessResult" role="status"></div>' : ""}
             <div class="source-row-meta">
               <div class="source-ch-list">${chPills}</div>
               <span class="source-health-note">${escapeHtml(meta.health_note || "")}</span>
@@ -3501,8 +3686,9 @@
         : "在浏览器登录官网后按 F12 → Network → 任选该站点请求 → 复制 Request Headers 中的 Cookie 值粘贴至此…";
     }
     const needsLogin = meta && (meta.health === "needs_cookie" || meta.cookie_required);
-    if (testBtn && !testBtn.disabled) {
-      testBtn.textContent = sid === "beike" ? "测试房源访问" : "验证当前 Cookie";
+    if (testBtn) {
+      testBtn.disabled = Boolean(state.cookieTestSource || (sid === "beike" && state.beikeAccessCheck?.pending));
+      testBtn.textContent = state.cookieTestSource ? "验证中…" : sid === "beike" ? "测试二手房访问" : "验证当前 Cookie";
     }
     if (help) {
       help.textContent = sid === "beike"
@@ -3539,6 +3725,7 @@
     if (clearBtn) {
       clearBtn.disabled = !(meta && meta.cookie_configured);
     }
+    renderBeikeAccessCheck();
   }
 
   async function handleSaveCookie() {
@@ -3564,7 +3751,7 @@
       updateTopbarSourcePill(st.config, st.sources, st.telemetry);
       if (resEl) {
         resEl.className = "cookie-result is-ok";
-        resEl.textContent = `已保存 ${SOURCE_LABELS[sid] || sid} Cookie，可点击「${sid === "beike" ? "测试房源访问" : "验证当前 Cookie"}」测试连通性。`;
+        resEl.textContent = `已保存 ${SOURCE_LABELS[sid] || sid} Cookie，可点击「${sid === "beike" ? "测试二手房访问" : "验证当前 Cookie"}」测试连通性。`;
       }
       showToast(`已保存 ${SOURCE_LABELS[sid] || sid} 本机 Cookie`);
     } catch (err) {
@@ -3608,6 +3795,10 @@
 
   async function handleTestCookie() {
     const sid = (($("cookieSourceSelect") && $("cookieSourceSelect").value) || "beike").trim();
+    if (state.cookieTestSource || (sid === "beike" && state.beikeAccessCheck?.pending)) return;
+    state.cookieTestSource = sid;
+    if (state.beikeAccessCheck?.origin === "editor") state.beikeAccessCheck.origin = null;
+    renderBeikeAccessCheck();
     const city = (($("probeCity") && $("probeCity").value) || "福州").trim();
     const enteredKeyword = ($("probeKeyword")?.value || "").trim();
     const keyword = sid === "beike" ? enteredKeyword : enteredKeyword || "中海寰宇";
@@ -3635,16 +3826,21 @@
           res.source_status.telemetry
         );
       }
+      const beike = sid === "beike";
+      const ok = res.ok && (!beike || res.attempted === true);
       if (resEl?.dataset.testSource === sid) {
-        resEl.className = `cookie-result ${res.ok ? "is-ok" : "is-err"}`;
-        resEl.textContent = res.message || (res.ok ? "验证通过" : "验证未通过");
-        if (sid === "beike" && res.source_id === sid && res.ok === false && res.status === "blocked") {
+        resEl.className = `cookie-result ${ok ? "is-ok" : "is-err"}`;
+        resEl.textContent = beike ? beikeCheckMessage(res) : res.message || (ok ? "验证通过" : "验证未通过");
+        if (beike && res.source_id === sid && res.attempted === true && !ok && res.status === "blocked") {
           const source = res.source_status?.sources?.find((s) => s.id === sid);
           const page = beikeVerificationPage(source);
           if (page) resEl.insertAdjacentHTML("beforeend", beikeVerificationAction(page));
         }
       }
-      showToast(res.ok ? `${SOURCE_LABELS[sid] || sid} 验证通过` : `${SOURCE_LABELS[sid] || sid} 验证未通过`);
+      const outcome = beike && res.attempted === false ? "已跳过请求"
+        : beike && res.status === "empty" && ok ? "页面显示无匹配房源"
+        : ok ? "验证通过" : "验证未通过";
+      showToast(`${SOURCE_LABELS[sid] || sid} ${outcome}`);
     } catch (err) {
       if (resEl?.dataset.testSource === sid) {
         resEl.className = "cookie-result is-err";
@@ -3652,6 +3848,7 @@
       }
       showToast(`验证失败：${err.message}`);
     } finally {
+      state.cookieTestSource = "";
       btn.disabled = false;
       syncCookieEditorPanel();
     }
@@ -3742,13 +3939,32 @@
     const ov = state.overview;
     if ($("setSrcSummary") && ov && ov.source_status && ov.source_status.config) {
       const cfg = ov.source_status.config;
-      const stLabel = STRATEGY_LABELS[cfg.strategy] || cfg.strategy;
-      const prioTxt = (cfg.priority || []).slice(0, 3).map((id) => SOURCE_LABELS[id] || id).join(" → ");
-      const bk = (ov.source_status.sources || []).find((x) => x.id === "beike");
-      const ckTxt = bk && bk.health === "needs_cookie"
-        ? "贝壳需要登录"
-        : bk && bk.cookie_configured ? "贝壳 Cookie 已配置" : "贝壳使用公开访问";
-      $("setSrcSummary").textContent = `当前策略：${stLabel} · 优先 ${prioTxt} · ${ckTxt}`;
+      const st = cfg.strategy || "xingfuli";
+      const stLabel = STRATEGY_LABELS[st] || st;
+      const sources = ov.source_status.sources || [];
+      if (DEFAULT_SOURCE_PRIORITY.includes(st)) {
+        const cur = sources.find((x) => x.id === st);
+        const curStatus = cur && cur.health === "needs_cookie"
+          ? `${stLabel}需要登录`
+          : cur && cur.health === "circuit_open"
+          ? `${stLabel}冷却熔断中`
+          : cur && cur.cookie_configured
+          ? `${stLabel}已配置 Cookie`
+          : `${stLabel}使用公开访问`;
+        $("setSrcSummary").textContent = `当前策略：仅${stLabel} · ${curStatus}`;
+      } else {
+        const prioTxt = (cfg.priority || []).slice(0, 3).map((id) => SOURCE_LABELS[id] || id).join(" → ");
+        const enabledSet = new Set(cfg.enabled_sources || []);
+        const bk = enabledSet.has("beike") ? sources.find((x) => x.id === "beike") : null;
+        const bkPart = !bk
+          ? ""
+          : bk.health === "needs_cookie"
+          ? " · 贝壳需要登录"
+          : bk.cookie_configured
+          ? " · 贝壳 Cookie 已配置"
+          : " · 贝壳使用公开访问";
+        $("setSrcSummary").textContent = `当前策略：${stLabel} · 优先 ${prioTxt}${bkPart}`;
+      }
     }
     if ($("setSchSummary") && ov && ov.schedule) {
       const sch = ov.schedule;
@@ -3763,7 +3979,7 @@
     updateSettingsIndicators();
     const st = state.updateStatus;
     const op = state.updateOperation;
-    const curVer = (st && st.current_version) || "0.2.0";
+    const curVer = (st && st.current_version) || "0.2.1";
     const updState = (st && st.state) || "idle";
     const hasNew = Boolean(st && st.latest_version && st.latest_version !== st.current_version);
     const available = isUpdateAvailableState(st);
@@ -4011,11 +4227,15 @@
       state.sourceCatalog = st.sources || [];
       state.sourceAlerts = st.alerts || (st.telemetry && st.telemetry.alerts) || [];
       state.sourceDraft = {
-        strategy: (st.config && st.config.strategy) || "core_first",
+        strategy: (st.config && st.config.strategy) || "xingfuli",
         priority: ((st.config && st.config.priority) || DEFAULT_SOURCE_PRIORITY).slice(),
         enabled_sources: ((st.config && st.config.enabled_sources) || DEFAULT_SOURCE_PRIORITY).slice(),
         min_samples_before_fallback: (st.config && st.config.min_samples_before_fallback) || 3,
       };
+      const ckSel = $("cookieSourceSelect");
+      if (ckSel && Array.from(ckSel.options).some((o) => o.value === state.sourceDraft.strategy)) {
+        ckSel.value = state.sourceDraft.strategy;
+      }
       if ($("cookieTestResult")) {
         $("cookieTestResult").className = "cookie-result hidden";
         $("cookieTestResult").textContent = "";
@@ -4532,6 +4752,12 @@
     if ($("btnSaveCookie")) $("btnSaveCookie").addEventListener("click", handleSaveCookie);
     if ($("btnClearCookie")) $("btnClearCookie").addEventListener("click", handleClearCookie);
     if ($("btnTestCookie")) $("btnTestCookie").addEventListener("click", handleTestCookie);
+    if ($("sourceModal")) $("sourceModal").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-beike-access]");
+      if (button && !button.disabled) {
+        verifyBeikeAccess(button.dataset.beikeAccess, button.closest("#sourceListBox") ? "card" : "editor");
+      }
+    });
     if ($("btnOpenCookieLogin")) $("btnOpenCookieLogin").addEventListener("click", handleOpenCookieLogin);
     if ($("btnRunSourceProbe")) $("btnRunSourceProbe").addEventListener("click", handleRunSourceProbe);
     if ($("probeCity")) $("probeCity").addEventListener("input", (ev) => loadCityDatalist(ev.target.value));
@@ -4897,7 +5123,7 @@
     }
     const scope = state.selectedDistrict === "ALL" ? "全城" : state.selectedDistrict;
     if (state.viewMode === "settings") {
-      const ver = (state.updateStatus && state.updateStatus.current_version) || "0.2.0";
+      const ver = (state.updateStatus && state.updateStatus.current_version) || "0.2.1";
       pill.textContent = `设置与版本更新 · v${ver}`;
       return;
     }

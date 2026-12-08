@@ -39,6 +39,43 @@ fn seed_city_ids() -> HashMap<String, i64> {
     m
 }
 
+fn json_non_empty_id(obj: &Value, key: &str) -> Option<String> {
+    let val = obj.get(key)?;
+    let s = match val {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+fn normalize_xingfuli_sale_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if !(trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with('/'))
+    {
+        return String::new();
+    }
+    let full = abs_url(trimmed, "https://m.xflapp.com");
+    if let Ok(parsed) = url::Url::parse(&full) {
+        if parsed.host_str() == Some("m.xflapp.com") {
+            let segs: Vec<&str> = parsed.path().trim_matches('/').split('/').collect();
+            if segs.len() == 3 && segs[1] == "ershoufang" && !segs[0].is_empty() {
+                let id_clean = segs[2].trim_end_matches(".html");
+                if !id_clean.is_empty() {
+                    return format!("https://m.xflapp.com/ershoufang/{}-{id_clean}.html", segs[0]);
+                }
+            }
+        }
+    }
+    full
+}
+
 pub fn parse_xingfuli_sale_json(
     payload: &Value,
     fallback_comm_name: &str,
@@ -59,15 +96,8 @@ pub fn parse_xingfuli_sale_json(
 
     for it in items {
         let raw_url = it.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let gid = it
-            .get("group_id")
-            .or_else(|| it.get("id"))
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                _ => String::new(),
-            })
-            .filter(|s| !s.is_empty())
+        let gid = json_non_empty_id(it, "group_id")
+            .or_else(|| json_non_empty_id(it, "id"))
             .unwrap_or_else(|| raw_url.to_string());
         if gid.is_empty() {
             continue;
@@ -172,14 +202,7 @@ pub fn parse_xingfuli_sale_json(
             continue;
         }
 
-        let url = if raw_url.starts_with("http://")
-            || raw_url.starts_with("https://")
-            || raw_url.starts_with('/')
-        {
-            abs_url(raw_url, "https://m.xflapp.com")
-        } else {
-            String::new()
-        };
+        let url = normalize_xingfuli_sale_url(raw_url);
 
         records.push(ListingRecord {
             listing_type: "sale".to_string(),
@@ -849,5 +872,39 @@ impl XingfuliCollector {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sale_urls_normalize_legacy_city_path_to_canonical_html_url() {
+        let payload = json!({
+            "data": {
+                "total": 1,
+                "has_more": false,
+                "items": [{
+                    "group_id": "",
+                    "id": "7688647204428922915",
+                    "display_title": "中海寰宇天下 精装三房",
+                    "display_subtitle_list": ["3室2厅", "89.0㎡", "南", "中海寰宇天下"],
+                    "display_price_number": "148",
+                    "url": "/fz/ershoufang/7688647204428922915"
+                }]
+            }
+        });
+        let (items, _, _) = parse_xingfuli_sale_json(&payload, "中海寰宇天下");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_listing_id, "xfl_s_7688647204428922915");
+        assert_eq!(
+            items[0].url,
+            "https://m.xflapp.com/ershoufang/fz-7688647204428922915.html"
+        );
+        assert_eq!(
+            normalize_xingfuli_sale_url("/ershoufang/bj-1.html"),
+            "https://m.xflapp.com/ershoufang/bj-1.html"
+        );
     }
 }

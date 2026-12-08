@@ -480,7 +480,7 @@ fn test_multi_source_parsers_and_recommendation_isolation() {
         min_samples_before_fallback: 99,
     }
     .normalized();
-    assert_eq!(cfg.strategy, "core_first");
+    assert_eq!(cfg.strategy, "xingfuli");
     assert_eq!(cfg.priority[0], "917fc");
     assert_eq!(cfg.priority.len(), 7);
     assert_eq!(cfg.enabled_sources, vec!["xingfuli"]);
@@ -508,7 +508,7 @@ fn test_source_config_persistence_in_db() {
     let svc = HomeViewerService::from_db(db, paths);
 
     let def = svc.load_source_config();
-    assert_eq!(def.strategy, "core_first");
+    assert_eq!(def.strategy, "xingfuli");
     assert_eq!(
         def.priority,
         vec!["beike", "xingfuli", "fang", "917fc", "5i5j", "anjuke", "wuba"]
@@ -743,7 +743,10 @@ fn test_fault_isolation_and_good_snapshot_protection() {
         },
     );
 
-    let cfg = SourceConfig::default();
+    let cfg = SourceConfig {
+        strategy: "core_first".into(),
+        ..SourceConfig::default()
+    };
     let r1 = svc
         .save_community_snapshot_from_pool(&created, &pool_ok, &cfg, "2026-12-07", "2026-12-07T17:30:00")
         .unwrap();
@@ -833,6 +836,29 @@ fn test_xingfuli_beike_anjuke_sale_wuba_parsers_and_cookie_store() {
     assert_eq!(bj_sales[0].community_label, "望京西园(三区)");
     assert_eq!(bj_sales[0].area_sqm, Some(174.0));
     assert_eq!(bj_sales[0].rooms, "4室2厅");
+    assert_eq!(bj_sales[0].url, "https://m.xflapp.com/ershoufang/bj-1.html");
+
+    let xfl_legacy_sale = serde_json::json!({
+        "data": {
+            "total": 1,
+            "has_more": false,
+            "items": [{
+                "group_id": "",
+                "id": "7688647204428922915",
+                "display_title": "中海寰宇天下 精装三房",
+                "display_subtitle_list": ["3室2厅", "89.0㎡", "南", "中海寰宇天下"],
+                "display_price_number": "148",
+                "url": "/fz/ershoufang/7688647204428922915"
+            }]
+        }
+    });
+    let (legacy_sales, _, _) = parse_xingfuli_sale_json(&xfl_legacy_sale, "中海寰宇天下");
+    assert_eq!(legacy_sales.len(), 1);
+    assert_eq!(legacy_sales[0].source_listing_id, "xfl_s_7688647204428922915");
+    assert_eq!(
+        legacy_sales[0].url,
+        "https://m.xflapp.com/ershoufang/fz-7688647204428922915.html"
+    );
 
     let xfl_rent_val = serde_json::json!({
         "data": {
@@ -1056,8 +1082,12 @@ fn test_core_first_beike_xingfuli_with_supplement_fallback() {
     let db = Database::open(&db_path).unwrap();
     let svc = HomeViewerService::from_db(db, paths);
     let fz = resolve_city("福州").unwrap();
-    let cfg = SourceConfig::default();
-    assert_eq!(cfg.strategy, "core_first");
+    let default_cfg = SourceConfig::default();
+    assert_eq!(default_cfg.strategy, "xingfuli");
+    let cfg = SourceConfig {
+        strategy: "core_first".into(),
+        ..default_cfg
+    };
 
     let plan_no_ck = svc
         .sources

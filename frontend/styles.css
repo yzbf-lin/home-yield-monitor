@@ -1476,6 +1476,13 @@ html[data-theme="dark"] .palette-dot {
   color: var(--ink-muted);
 }
 
+.watch-bottom-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .watch-spark {
   width: 68px;
   height: 20px;
@@ -3760,6 +3767,34 @@ html.is-maximized .dtb-max-btn .icon-win-restore {
   border: 1px solid transparent;
 }
 
+.source-badge-xs {
+  padding: 0.5px 5.5px;
+  font-size: 10px;
+  line-height: 1.38;
+}
+
+.source-badge-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.top-track-sub-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.scatter-tip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
 .source-badge.src-fang {
   background: rgba(var(--accent-rgb), 0.13);
   color: var(--accent);
@@ -4384,6 +4419,10 @@ html[data-theme="dark"] .source-badge.src-wuba {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cookie-actions .source-save-btns {
   flex-wrap: wrap;
 }
 

@@ -2,7 +2,9 @@ use crate::analytics::{
     filter_and_flag_listings, matches_community, median_of, norm_name, round_digits,
 };
 use crate::anjuke::AnjukeCollector;
-use crate::beike::{BeikeCollector, BEIKE_CIRCUIT_OPEN};
+use crate::beike::{
+    rent_verification_url, verification_list_url, BeikeCollector, BEIKE_CIRCUIT_OPEN, BEIKE_LOGIN_REQUIRED,
+};
 use crate::cities::{count_cities_for_source, resolve_city, CityInfo};
 use crate::config::now_iso;
 use crate::fang::FangCollector;
@@ -19,7 +21,7 @@ use crate::xingfuli::XingfuliCollector;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const KNOWN_SOURCES: &[&str] = &[
@@ -86,7 +88,7 @@ pub struct SourceConfig {
 }
 
 fn default_strategy() -> String {
-    "core_first".to_string()
+    "xingfuli".to_string()
 }
 
 fn default_priority() -> Vec<String> {
@@ -226,6 +228,15 @@ fn default_health_state() -> String {
 }
 
 impl SourceHealthEntry {
+    fn reset_breaker(&mut self) {
+        self.state = "healthy".to_string();
+        self.verification_page = None;
+        self.consecutive_errors = 0;
+        self.consecutive_empty = 0;
+        self.cooldown_until_epoch = None;
+        self.breaker_reason.clear();
+    }
+
     fn new(source_id: &str) -> Self {
         Self {
             source_id: source_id.to_string(),
@@ -388,13 +399,16 @@ impl SourceHealthRegistry {
     }
 
     pub fn can_attempt(&self, source_id: &str) -> Result<bool, String> {
-        let now = now_epoch_secs();
         let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
             .or_insert_with(|| SourceHealthEntry::new(source_id));
+        Self::begin_attempt(entry)
+    }
 
+    fn begin_attempt(entry: &mut SourceHealthEntry) -> Result<bool, String> {
+        let now = now_epoch_secs();
         if entry.state == "circuit_open" {
             if let Some(until) = entry.cooldown_until_epoch {
                 if now < until {
@@ -411,7 +425,7 @@ impl SourceHealthRegistry {
             }
             return Err(format!(
                 "{} 已熔断：{}",
-                source_display_name(source_id),
+                source_display_name(&entry.source_id),
                 entry.breaker_reason
             ));
         }
@@ -419,8 +433,11 @@ impl SourceHealthRegistry {
     }
 
     pub fn record_success(&self, source_id: &str, matched_n: usize, elapsed_ms: u64) {
+        Self::record_success_locked(&mut self.lock_state(), source_id, matched_n, elapsed_ms);
+    }
+
+    fn record_success_locked(st: &mut TelemetryState, source_id: &str, matched_n: usize, elapsed_ms: u64) {
         let ts = now_iso();
-        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -452,7 +469,7 @@ impl SourceHealthRegistry {
                     kind: "recovered".to_string(),
                     message: format!("{} 已恢复正常采集", source_display_name(source_id)),
                 };
-                Self::push_alert_locked(&mut st, alert);
+                Self::push_alert_locked(st, alert);
             }
         } else {
             entry.empty_count += 1;
@@ -476,7 +493,7 @@ impl SourceHealthRegistry {
                         entry.consecutive_empty
                     ),
                 };
-                Self::push_alert_locked(&mut st, alert);
+                Self::push_alert_locked(st, alert);
             }
         }
         st.updated_at = ts;
@@ -488,9 +505,12 @@ impl SourceHealthRegistry {
         err: &HttpError,
         elapsed_ms: u64,
     ) -> SourceAlert {
+        Self::record_error_locked(&mut self.lock_state(), source_id, err, elapsed_ms)
+    }
+
+    fn record_error_locked(st: &mut TelemetryState, source_id: &str, err: &HttpError, elapsed_ms: u64) -> SourceAlert {
         let ts = now_iso();
         let now_ep = now_epoch_secs();
-        let mut st = self.lock_state();
         let entry = st
             .entries
             .entry(source_id.to_string())
@@ -588,7 +608,7 @@ impl SourceHealthRegistry {
             }
         };
 
-        Self::push_alert_locked(&mut st, alert.clone());
+        Self::push_alert_locked(st, alert.clone());
         st.updated_at = ts;
         alert
     }
@@ -622,12 +642,7 @@ impl SourceHealthRegistry {
         let ts = now_iso();
         let mut st = self.lock_state();
         if let Some(entry) = st.entries.get_mut(source_id) {
-            entry.state = "healthy".to_string();
-            entry.verification_page = None;
-            entry.consecutive_errors = 0;
-            entry.consecutive_empty = 0;
-            entry.cooldown_until_epoch = None;
-            entry.breaker_reason.clear();
+            entry.reset_breaker();
         }
         st.updated_at = ts;
     }
@@ -643,12 +658,7 @@ impl SourceHealthRegistry {
             st.alerts.clear();
         } else {
             for entry in st.entries.values_mut() {
-                entry.state = "healthy".to_string();
-                entry.verification_page = None;
-                entry.consecutive_errors = 0;
-                entry.consecutive_empty = 0;
-                entry.cooldown_until_epoch = None;
-                entry.breaker_reason.clear();
+                entry.reset_breaker();
             }
         }
         st.updated_at = ts;
@@ -762,6 +772,99 @@ mod verification_page_tests {
 
     const LISTING: &str = "https://fz.ke.com/ershoufang/c123/";
     const OLD_ERROR: &str = "SourceBlocked: Source gated by anti-bot/CAPTCHA/rate-limit (status=200, url=https://hip.ke.com/captcha?ext=ignored&location=https%3A%2F%2Ffz.ke.com%2Fershoufang%2Fc123%2F)";
+
+    fn no_request(_: &str) -> Result<usize, HttpError> {
+        panic!("unexpected HTTP attempt")
+    }
+
+    #[test]
+    fn manual_check_validates_target_and_preserves_prior_incident() {
+        let sources = SourceManager::new(Arc::new(PoliteHttpClient::new()));
+        for (target, city, status) in [
+            ("last_blocked", "福州", "no_target"),
+            ("https://example.org", "福州", "invalid_target"),
+            ("rent", "unrecognized", "unsupported_city"),
+        ] {
+            let result = sources.verify_beike_access_with(target, city, "", no_request);
+            assert_eq!(result["status"], status);
+            assert_eq!(result["attempted"], false);
+        }
+        sources.telemetry.record_error("beike", &HttpError::beike_captcha(LISTING), 1);
+        let incident = sources.telemetry.export_json();
+        let mismatched = sources.verify_beike_access_with("rent", "厦门", "", no_request);
+        assert_eq!(mismatched["status"], "invalid_target");
+        assert_eq!(mismatched["page_url"], LISTING);
+        let waiting = sources.verify_beike_access_with("last_blocked", "", "", no_request);
+        assert_eq!(waiting["status"], "cooldown");
+        assert_eq!(waiting["page_url"], LISTING);
+        assert_eq!(sources.test_cookie("beike", "福州", "").unwrap()["attempted"], false);
+        assert_eq!(sources.telemetry.export_json(), incident);
+
+        sources.telemetry.set_cooldown_for_test("beike", 1, "已到期");
+        let verified = sources.verify_beike_access_with("last_blocked", "https://example.org", "ignored", |url| {
+            assert_eq!(url, LISTING);
+            let duplicate = sources.verify_beike_access_with("last_blocked", "", "", no_request);
+            assert_eq!(duplicate["status"], "busy");
+            Ok(3)
+        });
+        assert_eq!(verified["ok"], true);
+        assert_eq!(verified["fetched_count"], 3);
+        assert_eq!(verified["attempted"], true);
+        assert!(sources.telemetry.get_entry_json("beike")["verification_page"].is_null());
+
+        let detail = "https://fz.ke.com/ershoufang/123.html";
+        sources.telemetry.record_error("beike", &HttpError::beike_captcha(detail), 1);
+        sources.telemetry.set_cooldown_for_test("beike", 1, "已到期");
+        let before = sources.telemetry.export_json();
+        let unsupported = sources.verify_beike_access_with("last_blocked", "", "", no_request);
+        assert_eq!(unsupported["status"], "invalid_target");
+        assert_eq!(unsupported["attempted"], false);
+        assert_eq!(sources.telemetry.export_json(), before);
+    }
+
+    #[test]
+    fn manual_rent_check_distinguishes_empty_captcha_and_login() {
+        let sources = SourceManager::new(Arc::new(PoliteHttpClient::new()));
+        let url = rent_verification_url("fz", "小区").unwrap();
+        let empty = sources.verify_beike_access_with("rent", "福州", "小区", |page| {
+            assert_eq!(page, url);
+            Ok(0)
+        });
+        assert_eq!(empty["status"], "empty");
+        assert_eq!(empty["ok"], true);
+
+        let blocked = sources.verify_beike_access_with("rent", "福州", "小区", |page| Err(HttpError::beike_captcha(page)));
+        assert_eq!(blocked["status"], "needs_verification");
+        assert_eq!(blocked["page_url"], url);
+        sources.telemetry.set_cooldown_for_test("beike", 1, "已到期");
+        let login = sources.verify_beike_access_with("rent", "福州", "小区", |_| Err(HttpError::AuthRequired("401".into())));
+        assert_eq!(login["status"], "needs_cookie");
+        assert_eq!(login["attempted"], true);
+        assert!(login["message"].as_str().unwrap().contains("访客会话"));
+        let stored = sources.telemetry.export_json();
+        let skipped = sources.verify_beike_access_with("rent", "福州", "", no_request);
+        assert_eq!(skipped["status"], "needs_cookie");
+        assert_eq!(skipped["attempted"], false);
+        assert!(skipped["message"].as_str().unwrap().contains("上次"));
+        assert_eq!(sources.telemetry.export_json(), stored);
+
+        sources.telemetry.reset_source_state("beike");
+        sources.http.set_platform_cookie("beike", "fixture=synthetic");
+        let rejected = sources.verify_beike_access_with("rent", "福州", "", |_| Err(HttpError::AuthRequired("401".into())));
+        assert!(rejected["message"].as_str().unwrap().contains("已配置的会话未获接受"));
+    }
+
+    #[test]
+    fn successful_check_cannot_clear_a_different_concurrent_gate() {
+        let sources = SourceManager::new(Arc::new(PoliteHttpClient::new()));
+        sources.verify_beike_access_with("rent", "福州", "", |_| {
+            sources.telemetry.record_error("beike", &HttpError::beike_captcha(LISTING), 1);
+            Ok(2)
+        });
+        let info = sources.telemetry.get_entry_json("beike");
+        assert_eq!(info["verification_page"], LISTING);
+        assert_eq!(info["state"], "circuit_open");
+    }
 
     #[test]
     fn captcha_link_survives_cooldown_and_reload_until_the_next_result() {
@@ -1083,9 +1186,46 @@ pub struct SourceManager {
     wuba: WubaCollector,
     pub(crate) lianjia: LianjiaCollector,
     pub telemetry: SourceHealthRegistry,
+    beike_manual_check: Mutex<()>,
+}
+
+enum BeikeCheckTarget {
+    LastBlocked,
+    Rent(String),
+    SaleCookieTest,
+}
+
+fn beike_check_result(status: &str, message: &str, page: Option<&str>) -> Value {
+    let mut result = json!({
+        "source_id": "beike", "ok": matches!(status, "ok" | "empty"),
+        "status": status, "message": message, "fetched_count": 0, "latency_ms": 0, "attempted": false,
+    });
+    if let Some(url) = page {
+        result["page_url"] = json!(url);
+    }
+    result
+}
+
+fn local_beike_gate(error: &HttpError) -> bool {
+    matches!(error, HttpError::Blocked(reason) if reason.as_str() == BEIKE_CIRCUIT_OPEN)
+        || matches!(error, HttpError::AuthRequired(reason) if reason == BEIKE_LOGIN_REQUIRED)
 }
 
 impl SourceManager {
+    pub(crate) fn beike_login_setting_changed(&self) {
+        let mut state = self.telemetry.lock_state();
+        if let Some(entry) = state.entries.get_mut("beike") {
+            if matches!(entry.state.as_str(), "circuit_open" | "half_open") {
+                return;
+            }
+            self.beike.clear_login_requirement();
+            if entry.state == "needs_cookie" && !self.beike.is_blocked() {
+                entry.reset_breaker();
+                state.updated_at = now_iso();
+            }
+        }
+    }
+
     pub(crate) fn new(http: Arc<PoliteHttpClient>) -> Self {
         Self {
             fang: FangCollector::new(Arc::clone(&http)),
@@ -1098,6 +1238,7 @@ impl SourceManager {
             lianjia: LianjiaCollector::new(Arc::clone(&http)),
             http,
             telemetry: SourceHealthRegistry::new(),
+            beike_manual_check: Mutex::new(()),
         }
     }
 
@@ -2388,27 +2529,181 @@ impl SourceManager {
         (merged, sources_queried)
     }
 
+    pub(crate) fn verify_beike_access(&self, target: &str, city: &str, keyword: &str) -> Value {
+        self.verify_beike_access_with(target, city, keyword, |page| self.beike.verify_public_page(page))
+    }
+
+    fn verify_beike_access_with(
+        &self,
+        target: &str,
+        city: &str,
+        keyword: &str,
+        check: impl FnOnce(&str) -> Result<usize, HttpError>,
+    ) -> Value {
+        let target = match target {
+            "last_blocked" => BeikeCheckTarget::LastBlocked,
+            "rent" => {
+                let Some(code) = resolve_city(city).and_then(|c| c.lianjia_code) else {
+                    return beike_check_result("unsupported_city", "该城市没有可用的贝壳租房入口", None);
+                };
+                let Some(page) = rent_verification_url(&code, keyword) else {
+                    return beike_check_result("invalid_target", "无法为该关键词生成贝壳租房列表页", None);
+                };
+                BeikeCheckTarget::Rent(page)
+            }
+            _ => return beike_check_result("invalid_target", "请选择上次受限页面或指定城市租房页", None),
+        };
+        let (_guard, page) = match self.begin_beike_check(target) {
+            Ok(permit) => permit,
+            Err(response) => return response,
+        };
+        let Some(page) = page else {
+            return beike_check_result("no_target", "没有可核验的房源页面", None);
+        };
+        let start = Instant::now();
+        let outcome = check(&page);
+        let ms = start.elapsed().as_millis() as u64;
+        let attempted = !outcome.as_ref().is_err_and(local_beike_gate);
+        if attempted {
+            self.record_beike_check(Some(&page), outcome.as_ref().copied(), ms);
+        }
+        let mut result = match outcome {
+            Ok(0) => beike_check_result("empty", "已读取贝壳页面，页面显示没有匹配结果", Some(&page)),
+            Ok(count) => {
+                let message = format!("已读取贝壳页面，解析到 {count} 条记录");
+                let mut result = beike_check_result("ok", &message, Some(&page));
+                result["fetched_count"] = json!(count);
+                result
+            }
+            Err(error) => {
+                let status = match &error {
+                    HttpError::Blocked(_) if error.beike_verification_page().is_some() => "needs_verification",
+                    HttpError::Blocked(_) => "blocked",
+                    HttpError::AuthRequired(_) => "needs_cookie",
+                    HttpError::Other(_) => "error",
+                };
+                let message = if status == "needs_cookie" {
+                    self.beike_login_message(attempted)
+                } else {
+                    error.to_string()
+                };
+                beike_check_result(status, &message, Some(&page))
+            }
+        };
+        result["attempted"] = json!(attempted);
+        result["latency_ms"] = json!(ms);
+        result
+    }
+
+    fn begin_beike_check(&self, target: BeikeCheckTarget) -> Result<(MutexGuard<'_, ()>, Option<String>), Value> {
+        let guard = match self.beike_manual_check.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(beike_check_result("busy", "贝壳页面核验正在进行", None)),
+        };
+        let mut state = self.telemetry.lock_state();
+        let entry = state.entries.entry("beike".into()).or_insert_with(|| SourceHealthEntry::new("beike"));
+        let saved = if matches!(entry.state.as_str(), "circuit_open" | "half_open") {
+            entry.verification_page.as_deref().and_then(safe_beike_listing_url)
+        } else {
+            None
+        };
+        let page = match target {
+            BeikeCheckTarget::LastBlocked => {
+                let Some(page) = saved.as_deref() else {
+                    return Err(beike_check_result("no_target", "没有记录可核验的贝壳受限房源页", None));
+                };
+                if verification_list_url(page).is_none() {
+                    return Err(beike_check_result(
+                        "invalid_target", "上次受限的页面不是房源列表，请在贝壳官网查看", Some(page),
+                    ));
+                }
+                Some(page.to_owned())
+            }
+            BeikeCheckTarget::Rent(page) => Some(page),
+            BeikeCheckTarget::SaleCookieTest => None,
+        };
+        if saved.is_some() && saved != page {
+            return Err(beike_check_result("invalid_target", "请先核验上次受限的房源页", saved.as_deref()));
+        }
+        if entry.state == "needs_cookie" || self.beike.needs_login() {
+            return Err(beike_check_result("needs_cookie", &self.beike_login_message(false), page.as_deref()));
+        }
+        match SourceHealthRegistry::begin_attempt(entry) {
+            Err(reason) => return Err(beike_check_result("cooldown", &reason, page.as_deref())),
+            Ok(true) => self.beike.reset_breakers(),
+            Ok(false) if self.beike.is_blocked() => {
+                return Err(beike_check_result("blocked", "贝壳访问当前受限", page.as_deref()));
+            }
+            Ok(false) => {}
+        }
+        Ok((guard, page))
+    }
+
+    fn beike_login_message(&self, attempted: bool) -> String {
+        let request = if attempted {
+            "贝壳对应用本次请求返回了登录要求"
+        } else {
+            "应用上次访问贝壳时遇到登录要求，本次未发送请求"
+        };
+        let session = match (self.http.has_platform_cookie("beike"), attempted) {
+            (true, true) => "应用已配置的会话未获接受，请在「数据源与 Cookie」中更新会话后再核验",
+            (true, false) => "应用当前已配置会话，请在「数据源与 Cookie」中确认并更新登录会话后再核验",
+            (false, _) => "应用当前使用访客会话。浏览器登录后，可在「数据源与 Cookie」中配置应用的贝壳会话",
+        };
+        format!("{request}。{session}")
+    }
+
+    fn record_beike_check(&self, page: Option<&str>, outcome: Result<usize, &HttpError>, ms: u64) {
+        let mut st = self.telemetry.lock_state();
+        // A background collection can encounter a different gate while the check is in flight.
+        if let Some(entry) = st.entries.get("beike") {
+            let other_page = entry.verification_page.as_deref().is_some_and(|url| Some(url) != page);
+            if entry.state == "needs_cookie" || other_page {
+                return;
+            }
+        }
+        match outcome {
+            Ok(count) => SourceHealthRegistry::record_success_locked(&mut st, "beike", count, ms),
+            Err(err) => {
+                SourceHealthRegistry::record_error_locked(&mut st, "beike", err, ms);
+            }
+        }
+    }
+
     pub(crate) fn test_cookie(
         &self,
         source_id: &str,
         city_query: &str,
         keyword: &str,
     ) -> Result<Value, String> {
-        let city = resolve_city(city_query)
-            .ok_or_else(|| format!("无法识别城市 '{city_query}'"))?;
+        let city = match resolve_city(city_query) {
+            Some(city) => city,
+            None if source_id == "beike" => return Ok(beike_check_result("unsupported_city", "无法识别贝壳查询城市", None)),
+            None => return Err(format!("无法识别城市 '{city_query}'")),
+        };
         let kw = keyword.trim();
         let kw = if source_id != "beike" && kw.is_empty() { "中海寰宇" } else { kw };
 
         if source_id == "beike" && !city.supports_source("beike") {
-            return Ok(json!({
-                "ok": false, "source_id": source_id, "status": "unsupported_city",
-                "fetched_count": 0, "latency_ms": 0,
-                "message": format!("贝壳找房暂未覆盖「{}」", city.name),
-            }));
+            return Ok(beike_check_result("unsupported_city", &format!("贝壳找房暂未覆盖「{}」", city.name), None));
         }
 
-        self.reset_collector_breaker(source_id);
-        self.telemetry.reset_source_state(source_id);
+        let _beike_guard = if source_id == "beike" {
+            match self.begin_beike_check(BeikeCheckTarget::SaleCookieTest) {
+                Ok((guard, _)) => Some(guard),
+                Err(mut response) => {
+                    if matches!(response["status"].as_str(), Some("cooldown" | "invalid_target" | "busy")) {
+                        response["status"] = json!("blocked");
+                    }
+                    return Ok(response);
+                }
+            }
+        } else {
+            self.reset_collector_breaker(source_id);
+            self.telemetry.reset_source_state(source_id);
+            None
+        };
 
         let t0 = Instant::now();
         let res = match source_id {
@@ -2427,7 +2722,11 @@ impl SourceManager {
 
         match res {
             Ok((recs, _)) => {
-                self.telemetry.record_success(source_id, recs.len(), ms);
+                if source_id == "beike" {
+                    self.record_beike_check(None, Ok(recs.len()), ms);
+                } else {
+                    self.telemetry.record_success(source_id, recs.len(), ms);
+                }
                 let mut result = json!({
                     "ok": true,
                     "source_id": source_id,
@@ -2436,6 +2735,7 @@ impl SourceManager {
                     "fetched_count": recs.len(),
                 });
                 if source_id == "beike" {
+                    result["attempted"] = json!(true);
                     let area = if kw.is_empty() { "全市" } else { kw };
                     let mut message = format!("已读取「{} · {}」二手房挂牌 {} 条", city.name, area, recs.len());
                     if let Some(first) = recs.first() {
@@ -2459,20 +2759,35 @@ impl SourceManager {
                 Ok(result)
             }
             Err(e) => {
-                self.telemetry.record_error(source_id, &e, ms);
+                let attempted = source_id != "beike" || !local_beike_gate(&e);
+                if source_id == "beike" {
+                    if attempted {
+                        self.record_beike_check(None, Err(&e), ms);
+                    }
+                } else {
+                    self.telemetry.record_error(source_id, &e, ms);
+                }
                 let st = match &e {
                     HttpError::AuthRequired(_) => "needs_cookie",
                     HttpError::Blocked(_) => "blocked",
                     HttpError::Other(_) => "error",
                 };
-                Ok(json!({
+                let mut result = json!({
                     "ok": false,
                     "source_id": source_id,
                     "status": st,
                     "latency_ms": ms,
                     "fetched_count": 0,
-                    "message": format!("{} 验证未通过：{}", source_display_name(source_id), e),
-                }))
+                    "message": if source_id == "beike" && st == "needs_cookie" {
+                        self.beike_login_message(attempted)
+                    } else {
+                        format!("{} 验证未通过：{}", source_display_name(source_id), e)
+                    },
+                });
+                if source_id == "beike" {
+                    result["attempted"] = json!(attempted);
+                }
+                Ok(result)
             }
         }
     }

@@ -1,6 +1,6 @@
 [package]
 name = "home-viewer"
-version = "0.2.0"
+version = "0.2.1"
 description = "全国指定小区每日房产租售比无感监测桌面应用（Tauri v2 + Rust）"
 edition = "2021"
 

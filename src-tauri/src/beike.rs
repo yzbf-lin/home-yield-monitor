@@ -1,7 +1,7 @@
 use crate::analytics::round_digits;
 use crate::cities::CityInfo;
 use crate::config::{now_iso, RENT_SHARED_KEYWORDS, SALE_EXCLUDE_TITLE_KEYWORDS};
-use crate::http_client::{HttpError, HttpResponse, PoliteHttpClient};
+use crate::http_client::{safe_beike_listing_url, HttpError, HttpResponse, PoliteHttpClient};
 use crate::models::{BenchmarkInfo, ListingRecord};
 use crate::parse_util::{
     abs_url, elem_text, parse_comma_float, percent_encode_utf8, sel, RE_AREA, RE_ROOMS, RE_YEAR,
@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
+use url::Url;
 
 static RE_ESF_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"/ershoufang/(\d+)\.html").unwrap());
@@ -22,6 +23,9 @@ static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北
 static EMPTY_LISTINGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"没有找到(?:相关|符合条件的)房源|暂无(?:相关|符合条件的)房源|(?:共找到|为您找到)\s*0\s*套").unwrap()
 });
+static EMPTY_COMMUNITIES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"没有找到(?:相关|符合条件的)小区|暂无(?:相关|符合条件的)小区|(?:共找到|为您找到)\s*0\s*个小区").unwrap()
+});
 
 #[derive(Clone, Copy)]
 enum ListingChannel {
@@ -29,12 +33,7 @@ enum ListingChannel {
     Rent,
 }
 
-fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<Vec<ListingRecord>, HttpError> {
-    let doc = Html::parse_document(html);
-    let (label, card_selector) = match channel {
-        ListingChannel::Sale => ("二手房", sel!("ul.sellListContent > li")),
-        ListingChannel::Rent => ("租房", sel!("div.content__list--item")),
-    };
+fn visible_results<'a>(doc: &'a Html, card_selector: &scraper::Selector) -> (Vec<ElementRef<'a>>, String, usize) {
     let mut cards = Vec::new();
     let mut visible_text = String::new();
     let mut first_card_at = None;
@@ -64,6 +63,20 @@ fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<
         }
     }
     let header_end = first_card_at.unwrap_or(visible_text.len());
+    (cards, visible_text, header_end)
+}
+
+fn listing_page(html: &str, city_code: &str, channel: ListingChannel) -> Result<Vec<ListingRecord>, HttpError> {
+    let doc = Html::parse_document(html);
+    listing_records(&doc, city_code, channel)
+}
+
+fn listing_records(doc: &Html, city_code: &str, channel: ListingChannel) -> Result<Vec<ListingRecord>, HttpError> {
+    let (label, card_selector) = match channel {
+        ListingChannel::Sale => ("二手房", sel!("ul.sellListContent > li")),
+        ListingChannel::Rent => ("租房", sel!("div.content__list--item")),
+    };
+    let (cards, visible_text, header_end) = visible_results(doc, card_selector);
     if EMPTY_LISTINGS.is_match(&visible_text[..header_end]) {
         return Ok(Vec::new());
     }
@@ -303,11 +316,15 @@ fn rent_cards(cards: Vec<ElementRef<'_>>, city_code: &str) -> Vec<ListingRecord>
 
 pub fn parse_beike_xiaoqu_page(html: &str, city_code: &str) -> Vec<Value> {
     let doc = Html::parse_document(html);
+    community_cards(doc.select(sel!("ul.listContent > li.xiaoquListItem")), city_code)
+}
+
+fn community_cards<'a>(cards: impl IntoIterator<Item = ElementRef<'a>>, city_code: &str) -> Vec<Value> {
     let origin = format!("https://{city_code}.ke.com");
 
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for li in doc.select(sel!("ul.listContent > li.xiaoquListItem")) {
+    for li in cards {
         let Some(a) = li.select(sel!("div.title a[href]")).next() else {
             continue;
         };
@@ -358,6 +375,7 @@ const ACCESS_READY: u8 = 0;
 const ACCESS_LOGIN_REQUIRED: u8 = 1;
 const ACCESS_BLOCKED: u8 = 2;
 pub(crate) const BEIKE_CIRCUIT_OPEN: &str = "贝壳已要求安全验证，采集已停止";
+pub(crate) const BEIKE_LOGIN_REQUIRED: &str = "贝壳已要求登录，请更新登录会话";
 
 fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<String> {
     let base = format!("https://{code}.ke.com/ershoufang/");
@@ -370,6 +388,106 @@ fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<
         None => format!("rs{}", percent_encode_utf8(keyword)),
     };
     vec![format!("{base}{filter}/"), format!("{base}pg2{filter}/")]
+}
+
+fn rent_page_url(code: &str, keyword: &str, page: usize) -> String {
+    let keyword = keyword.trim();
+    let search = if keyword.is_empty() {
+        String::new()
+    } else {
+        format!("rs{}", percent_encode_utf8(keyword).replace('+', "%20"))
+    };
+    let prefix = if page == 1 {
+        String::new()
+    } else {
+        format!("pg{page}")
+    };
+    format!("https://{code}.zu.ke.com/zufang/{prefix}rt200600000001{search}/")
+}
+
+pub(crate) fn rent_verification_url(code: &str, keyword: &str) -> Option<String> {
+    if !crate::cities::is_beike_city_code(code) {
+        return None;
+    }
+    safe_beike_listing_url(&rent_page_url(code, keyword, 1))
+}
+
+pub(crate) fn verification_list_url(page: &str) -> Option<Url> {
+    let url = Url::parse(&safe_beike_listing_url(page)?).ok()?;
+    let (path, _) = url::form_urlencoded::parse(url.path().as_bytes()).next()?;
+    let mut segments = path.trim_matches('/').split('/');
+    let section = segments.next()?;
+    for (index, segment) in segments.enumerate() {
+        if segment.ends_with(".html")
+            || (section == "xiaoqu" && index == 0 && segment.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    Some(url)
+}
+
+fn verification_count(url: &Url, response: HttpResponse) -> Result<usize, HttpError> {
+    if response.status != 200 {
+        return Err(HttpError::Other(format!(
+            "贝壳列表复核收到 HTTP {}",
+            response.status
+        )));
+    }
+    let code = url
+        .host_str()
+        .and_then(|h| h.split('.').next())
+        .unwrap_or("");
+    let doc = Html::parse_document(&response.text);
+    if let Some(el) = doc.select(sel!("head > title")).next() {
+        let title = elem_text(el, "");
+        if ["安全验证", "人机验证", "验证码"]
+            .iter()
+            .any(|term| title.contains(term))
+        {
+            return Err(HttpError::Blocked("贝壳返回了安全验证页面".into()));
+        }
+        if title.contains("登录") {
+            return Err(HttpError::AuthRequired(
+                "贝壳返回了登录页面，请更新登录会话".into(),
+            ));
+        }
+        if ["房源详情", "小区详情"]
+            .iter()
+            .any(|term| title.contains(term))
+        {
+            return Err(HttpError::Other(
+                "贝壳返回的页面不是可确认的公开列表".into(),
+            ));
+        }
+    }
+    match url.path_segments().and_then(|mut parts| parts.next()) {
+        Some("ershoufang") => {
+            listing_records(&doc, code, ListingChannel::Sale).map(|records| records.len())
+        }
+        Some("zufang") => {
+            listing_records(&doc, code, ListingChannel::Rent).map(|records| records.len())
+        }
+        Some("xiaoqu") => {
+            let (cards, text, header_end) =
+                visible_results(&doc, sel!("ul.listContent > li.xiaoquListItem"));
+            if EMPTY_COMMUNITIES.is_match(&text[..header_end]) {
+                return Ok(0);
+            }
+            let count = community_cards(cards, code)
+                .iter()
+                .filter(|v| v["id"].as_str().is_some_and(|s| !s.is_empty()))
+                .count();
+            if count > 0 || EMPTY_COMMUNITIES.is_match(&text) {
+                Ok(count)
+            } else {
+                Err(HttpError::Other(
+                    "贝壳页面未找到可确认的小区列表或零结果提示".into(),
+                ))
+            }
+        }
+        _ => Err(HttpError::Other("贝壳暂不支持复核该页面".into())),
+    }
 }
 
 pub(crate) struct BeikeCollector {
@@ -401,10 +519,16 @@ impl BeikeCollector {
         self.access_state.store(ACCESS_READY, Ordering::Relaxed);
     }
 
+    pub(crate) fn clear_login_requirement(&self) {
+        let _ = self.access_state.compare_exchange(
+            ACCESS_LOGIN_REQUIRED, ACCESS_READY, Ordering::Relaxed, Ordering::Relaxed,
+        );
+    }
+
     fn check_access(&self) -> Result<(), HttpError> {
         match self.access_state.load(Ordering::Relaxed) {
             ACCESS_BLOCKED => Err(HttpError::Blocked(BEIKE_CIRCUIT_OPEN.into())),
-            ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired("贝壳已要求登录，请更新登录会话".into())),
+            ACCESS_LOGIN_REQUIRED => Err(HttpError::AuthRequired(BEIKE_LOGIN_REQUIRED.into())),
             _ => Ok(()),
         }
     }
@@ -412,6 +536,16 @@ impl BeikeCollector {
     fn get(&self, url: &str) -> Result<HttpResponse, HttpError> {
         self.check_access()?;
         self.http.get(url, false).inspect_err(|err| self.record_access_error(err))
+    }
+
+    pub(crate) fn verify_public_page(&self, page: &str) -> Result<usize, HttpError> {
+        let url = verification_list_url(page)
+            .ok_or_else(|| HttpError::Other("贝壳复核需要受支持城市的公开列表页".into()))?;
+        self.check_access()?;
+        self.http
+            .verify_beike_page_once(url.as_str())
+            .and_then(|response| verification_count(&url, response))
+            .inspect_err(|err| self.record_access_error(err))
     }
 
     fn record_access_error(&self, err: &HttpError) {
@@ -516,18 +650,12 @@ impl BeikeCollector {
         let Some(code) = city.lianjia_code.as_deref() else {
             return Ok((Vec::new(), json!({"skipped": "unsupported_city"})));
         };
-        let kw_q = percent_encode_utf8(search_keyword.trim());
         let mut seen = HashSet::new();
         let mut dedup = Vec::new();
         let mut pages_fetched = 0usize;
 
-        const WHOLE_UNIT_RENT_FILTER: &str = "rt200600000001";
         for page in 1..=2 {
-            let url = if page == 1 {
-                format!("https://{code}.zu.ke.com/zufang/{WHOLE_UNIT_RENT_FILTER}rs{kw_q}/")
-            } else {
-                format!("https://{code}.zu.ke.com/zufang/pg{page}{WHOLE_UNIT_RENT_FILTER}rs{kw_q}/")
-            };
+            let url = rent_page_url(code, search_keyword, page);
             match self.get(&url) {
                 Ok(resp) => {
                     pages_fetched += 1;
@@ -660,6 +788,67 @@ impl BeikeCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_targets_are_list_views_and_whole_unit_rent_paths_are_shared() {
+        let rent = "https://fz.zu.ke.com/zufang/";
+        assert_eq!(
+            rent_verification_url("fz", " ").unwrap(),
+            format!("{rent}rt200600000001/")
+        );
+        let keyword = " 东 区 ";
+        let expected = format!("{rent}rt200600000001rs%E4%B8%9C%20%E5%8C%BA/");
+        assert_eq!(
+            rent_verification_url("fz", keyword).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(rent_page_url("fz", keyword, 1), expected);
+        assert!(verification_list_url(&expected).is_some());
+        assert!(rent_verification_url("example.org", keyword).is_none());
+        for page in [
+            "https://fz.ke.com/ershoufang/123.html",
+            "https://fz.zu.ke.com/zufang/FZ0123%2Ehtml",
+            "https://fz.ke.com/xiaoqu/%31%32%33/",
+            "https://other.test/ershoufang/",
+            "https://fz.ke.com/api/headerSearch",
+        ] {
+            assert!(verification_list_url(page).is_none(), "{page}");
+        }
+    }
+
+    #[test]
+    fn verification_requires_a_result_or_explicit_zero_in_the_requested_channel() {
+        let count = |path, html: &str| {
+            verification_count(
+                &verification_list_url(path).unwrap(),
+                HttpResponse {
+                    status: 200,
+                    text: html.to_owned(),
+                },
+            )
+        };
+        let sale = "https://fz.ke.com/ershoufang/rsabc/";
+        let rent = "https://fz.zu.ke.com/zufang/rt200600000001/";
+        let community = "https://fz.ke.com/xiaoqu/rsabc/";
+        let card = "<ul class='listContent'><li class='xiaoquListItem'><div class='title'><a href='/xiaoqu/321/'>ABC</a></div></li></ul>";
+        assert_eq!(count(community, card).unwrap(), 1);
+        assert!(count(sale, card).is_err());
+        for page in [sale, rent] {
+            assert_eq!(count(page, "<p>共找到<span>0</span>套房源</p>").unwrap(), 0);
+            assert!(count(page, "<title>房源详情</title><p>共找到0套房源</p>").is_err());
+            assert!(count(page, "<title>安全验证</title><p>共找到0套房源</p>").is_err());
+        }
+        assert_eq!(count(community, "共找到<span>0</span>个小区").unwrap(), 0);
+        assert!(count(community, "共找到0套房源").is_err());
+        assert!(count(community, "<aside hidden>没有找到相关小区</aside>").is_err());
+        assert!(count(community, &format!("为您推荐{card}")).is_err());
+        let collector = BeikeCollector::new(Arc::new(PoliteHttpClient::new()));
+        collector.record_access_error(&HttpError::Blocked("test".into()));
+        assert!(matches!(
+            collector.verify_public_page(rent),
+            Err(HttpError::Blocked(_))
+        ));
+    }
 
     #[test]
     fn sale_page_urls_keep_city_and_keyword_requests_separate() {

@@ -199,6 +199,46 @@ impl AddCommunityInput {
 }
 
 const SETTING_DATA_SOURCE_CONFIG: &str = "data_source_config";
+
+#[cfg(test)]
+mod beike_cookie_edit_tests {
+    use super::*;
+    use crate::http_client::HttpError;
+
+    #[test]
+    fn saving_a_beike_cookie_preserves_existing_gates_except_changed_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            root_dir: dir.path().into(),
+            data_dir: dir.path().into(),
+            db_path: dir.path().join("test.db"),
+            log_dir: dir.path().join("logs"),
+            frontend_dir: dir.path().join("frontend"),
+            exe_path: dir.path().join("test.exe"),
+        };
+        let open = || HomeViewerService::from_db(Database::open(&paths.db_path).unwrap(), paths.clone());
+        let svc = open();
+        let save = |service: &HomeViewerService, value: &str| {
+            service.update_source_cookie(&json!({"source_id":"beike", "cookie":value})).unwrap();
+        };
+        save(&svc, "fixture=a");
+        svc.sources.telemetry.record_error("beike", &HttpError::AuthRequired("401".into()), 1);
+        save(&svc, "Cookie: fixture=a");
+        assert_eq!(svc.sources.telemetry.get_entry_json("beike")["state"], "needs_cookie");
+        save(&svc, "fixture=b");
+        assert_eq!(svc.sources.telemetry.get_entry_json("beike")["state"], "healthy");
+
+        let page = "https://fz.ke.com/ershoufang/";
+        svc.sources.telemetry.record_error("beike", &HttpError::beike_captcha(page), 1);
+        let before = svc.sources.telemetry.export_json();
+        save(&svc, "fixture=c");
+        let restored = open();
+        assert_eq!(restored.sources.telemetry.export_json(), before);
+        save(&restored, "");
+        assert!(!restored.sources.http.has_platform_cookie("beike"));
+        assert_eq!(open().sources.telemetry.export_json(), before);
+    }
+}
 const SETTING_SOURCE_TELEMETRY: &str = "source_health_telemetry";
 const SETTING_SOURCE_COOKIES: &str = "source_cookies";
 
@@ -414,6 +454,12 @@ impl HomeViewerService {
             .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
             .unwrap_or_default();
 
+        if sid == "beike" {
+            self.refresh_telemetry_if_newer_in_db();
+            if map.get(&sid).map(String::as_str).unwrap_or_default() == clean {
+                return Ok(self.get_source_config_status());
+            }
+        }
         if clean.is_empty() {
             map.remove(&sid);
         } else {
@@ -423,8 +469,12 @@ impl HomeViewerService {
             .set_setting(SETTING_SOURCE_COOKIES, &serde_json::to_string(&map)?)?;
 
         self.sources.http.set_platform_cookie(&sid, &clean);
-        self.sources.reset_collector_breaker(&sid);
-        self.sources.telemetry.reset_source_state(&sid);
+        if sid == "beike" {
+            self.sources.beike_login_setting_changed();
+        } else {
+            self.sources.reset_collector_breaker(&sid);
+            self.sources.telemetry.reset_source_state(&sid);
+        }
         self.persist_source_telemetry();
 
         Ok(self.get_source_config_status())
@@ -436,15 +486,47 @@ impl HomeViewerService {
         city_query: &str,
         keyword: &str,
     ) -> Result<Value> {
+        let source_id = source_id.trim();
+        let beike_session = if source_id == "beike" {
+            self.refresh_telemetry_if_newer_in_db();
+            Some(self.beike_session_mode())
+        } else {
+            None
+        };
         let mut res = self
             .sources
-            .test_cookie(source_id.trim(), city_query, keyword)
+            .test_cookie(source_id, city_query, keyword)
             .map_err(|e| anyhow!("{e}"))?;
-        self.persist_source_telemetry();
+        if let Some(session) = beike_session {
+            res["session_mode"] = json!(session);
+        }
+        if res.get("attempted").and_then(Value::as_bool) != Some(false) {
+            self.persist_source_telemetry();
+        }
         if let Some(obj) = res.as_object_mut() {
             obj.insert("source_status".into(), self.get_source_config_status());
         }
         Ok(res)
+    }
+
+    fn beike_session_mode(&self) -> &'static str {
+        if self.sources.http.has_platform_cookie("beike") {
+            "configured"
+        } else {
+            "guest"
+        }
+    }
+
+    pub(crate) fn verify_beike_access(&self, target: &str, city: &str, keyword: &str) -> Value {
+        self.refresh_telemetry_if_newer_in_db();
+        let session = self.beike_session_mode();
+        let mut result = self.sources.verify_beike_access(target, city, keyword);
+        if result["attempted"] == true {
+            self.persist_source_telemetry();
+        }
+        result["session_mode"] = json!(session);
+        result["source_status"] = self.get_source_config_status();
+        result
     }
 
     pub fn probe_sources(&self, city_query: &str, keyword: &str) -> Result<Value> {

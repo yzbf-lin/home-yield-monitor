@@ -168,7 +168,7 @@ pub(crate) fn safe_beike_listing_url(raw: &str) -> Option<String> {
     for segment in tail.split('/').filter(|s| !s.is_empty()) {
         // No query delimiters or double encoding in a listing path. Percent-
         // encoded UTF-8 search terms are valid and retained in the output.
-        if segment.contains(['&', '+', '=']) {
+        if segment.contains(['&', '=']) {
             return None;
         }
         let (decoded, _) = url::form_urlencoded::parse(segment.as_bytes()).next()?;
@@ -270,6 +270,29 @@ fn check_response_gate(
         check_beike_status(status)?;
     }
     Ok(())
+}
+
+fn verification_redirect(original: &str, location: Option<&str>, status: u16) -> HttpError {
+    let target = Url::parse(original)
+        .ok()
+        .and_then(|base| base.join(location?).ok());
+    if let Some(url) = target {
+        if https_parts(url.as_str()).is_some_and(|(host, _)| {
+            matches!(
+                host,
+                "clogin.ke.com"
+                    | "hip.ke.com"
+                    | "clogin.lianjia.com"
+                    | "hip.lianjia.com"
+                    | "captcha.lianjia.com"
+            )
+        }) {
+            if let Err(gate) = check_response_gate(original, url.as_str(), status, true) {
+                return gate;
+            }
+        }
+    }
+    HttpError::Other(format!("贝壳未直接返回待复核的列表页 (HTTP {status})"))
 }
 
 fn inline_beike_captcha(target: &str, body: &str) -> bool {
@@ -378,6 +401,7 @@ impl CookieProvider for BeikeCookieProvider {
 struct BeikeSession {
     cookies: Arc<BeikeCookieProvider>,
     client: OnceLock<Client>,
+    single_get_client: OnceLock<Client>,
 }
 
 impl BeikeSession {
@@ -385,19 +409,35 @@ impl BeikeSession {
         Self {
             cookies: Arc::new(BeikeCookieProvider::new(header)),
             client: OnceLock::new(),
+            single_get_client: OnceLock::new(),
         }
     }
 
-    fn client(&self) -> Client {
-        self.client
-            .get_or_init(|| {
-                Client::builder()
-                    .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-                    .cookie_provider(self.cookies.clone())
-                    .build()
-                    .expect("failed to build Beike HTTP client")
-            })
-            .clone()
+    fn builder(&self, single_get: bool) -> reqwest::blocking::ClientBuilder {
+        let builder = Client::builder()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .cookie_provider(self.cookies.clone());
+        if single_get {
+            builder
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+        } else {
+            builder
+        }
+    }
+
+    fn client(&self, single_get: bool) -> Client {
+        let slot = if single_get {
+            &self.single_get_client
+        } else {
+            &self.client
+        };
+        slot.get_or_init(|| {
+            self.builder(single_get)
+                .build()
+                .expect("failed to build Beike HTTP client")
+        })
+        .clone()
     }
 }
 
@@ -608,6 +648,22 @@ impl PoliteHttpClient {
     }
 
     pub fn get(&self, url: &str, mobile: bool) -> Result<HttpResponse, HttpError> {
+        self.get_with_policy(url, mobile, false)
+    }
+
+    pub(crate) fn verify_beike_page_once(&self, url: &str) -> Result<HttpResponse, HttpError> {
+        if safe_beike_listing_url(url).as_deref() != Some(url) {
+            return Err(HttpError::Other("待复核的贝壳地址无效".into()));
+        }
+        self.get_with_policy(url, false, true)
+    }
+
+    fn get_with_policy(
+        &self,
+        url: &str,
+        mobile: bool,
+        single_get: bool,
+    ) -> Result<HttpResponse, HttpError> {
         let mut headers = HeaderMap::new();
         headers.insert(
             USER_AGENT,
@@ -630,7 +686,8 @@ impl PoliteHttpClient {
         }
         let base_delay = self.host_base_delay(&host);
         let mut last_err = String::new();
-        for attempt in 1..=self.max_retries {
+        let max_attempts = if single_get { 1 } else { self.max_retries };
+        for attempt in 1..=max_attempts {
             let req_res = {
                 let mut last_ts = gate.lock().unwrap_or_else(|e| e.into_inner());
                 let spacing = self.jittered_delay(base_delay);
@@ -640,12 +697,12 @@ impl PoliteHttpClient {
                         thread::sleep(need);
                     }
                 }
-                let client = if beike {
+                let client = if beike || single_get {
                     self.sessions
                         .read()
                         .unwrap_or_else(|e| e.into_inner())
                         .beike
-                        .client()
+                        .client(single_get)
                 } else {
                     self.client.clone()
                 };
@@ -658,6 +715,13 @@ impl PoliteHttpClient {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let final_url = resp.url().to_string();
+                    if single_get && resp.status().is_redirection() {
+                        let location = resp
+                            .headers()
+                            .get(reqwest::header::LOCATION)
+                            .and_then(|v| v.to_str().ok());
+                        return Err(verification_redirect(url, location, status));
+                    }
                     check_response_gate(url, &final_url, status, beike)?;
                     if status >= 500 {
                         last_err = format!("HTTP {status} for {url}");
@@ -671,10 +735,13 @@ impl PoliteHttpClient {
                         match resp.bytes() {
                             Ok(bytes) => {
                                 let text = Self::decode_body(&bytes, &ct);
+                                if single_get && inline_beike_captcha(&final_url, &text) {
+                                    return Err(HttpError::beike_captcha(url));
+                                }
                                 if text.len() < 12000 {
                                     let low_body = text.to_lowercase();
                                     if BLOCK_BODY_MARKERS.iter().any(|m| low_body.contains(m)) {
-                                        if beike && inline_beike_captcha(&final_url, &text) {
+                                        if beike && !single_get && inline_beike_captcha(&final_url, &text) {
                                             return Err(HttpError::beike_captcha(url));
                                         }
                                         let display_url = if beike { url } else { &final_url };
@@ -693,14 +760,14 @@ impl PoliteHttpClient {
                     last_err = e.to_string();
                 }
             }
-            if attempt < self.max_retries {
+            if attempt < max_attempts {
                 let backoff_ms = (800 * (1u64 << (attempt - 1))).min(4000);
                 thread::sleep(Duration::from_millis(backoff_ms));
             }
         }
         Err(HttpError::Other(format!(
             "Failed GET {url} after {} attempts: {last_err}",
-            self.max_retries
+            max_attempts
         )))
     }
 }
@@ -714,6 +781,71 @@ impl Default for PoliteHttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_shot_transport_issues_one_get_on_redirect_or_server_error() {
+        for status in [302, 503] {
+            let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+            let addr = server.server_addr().to_ip().unwrap();
+            let http = PoliteHttpClient::new();
+            let local_url = format!("http://{addr}/ershoufang/");
+            {
+                let session = http.sessions.read().unwrap();
+                let client = session
+                    .beike
+                    .builder(true)
+                    .no_proxy()
+                    .timeout(Duration::from_secs(2))
+                    .build()
+                    .unwrap();
+                session.beike.single_get_client.set(client).unwrap();
+            }
+            let result = thread::scope(|scope| {
+                let call = scope.spawn(|| http.get_with_policy(&local_url, false, true));
+                let request = server
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.url(), "/ershoufang/");
+                assert_eq!(request.method(), &tiny_http::Method::Get);
+                let location = tiny_http::Header::from_bytes("Location", "/elsewhere/").unwrap();
+                let response = tiny_http::Response::empty(status).with_header(location);
+                request.respond(response).unwrap();
+                let result = call.join().unwrap();
+                assert!(server.try_recv().unwrap().is_none());
+                result
+            });
+            assert!(matches!(result, Err(HttpError::Other(_))));
+        }
+    }
+
+    #[test]
+    fn single_verification_get_classifies_location_without_following_it() {
+        let original = "https://fz.zu.ke.com/zufang/rt200600000001/";
+        let captcha = verification_redirect(
+            original,
+            Some("https://hip.ke.com/captcha?ext=private"),
+            302,
+        );
+        assert_eq!(captcha.beike_verification_page(), Some(original));
+        assert!(!captcha.to_string().contains("private"));
+        assert!(matches!(
+            verification_redirect(original, Some("//clogin.ke.com/login"), 302),
+            HttpError::AuthRequired(_)
+        ));
+        for target in [
+            None,
+            Some("/zufang/other/"),
+            Some("https://bj.zu.ke.com/zufang/"),
+            Some("https://example.org/?next=hip.ke.com/captcha"),
+            Some("http://hip.ke.com/captcha"),
+        ] {
+            assert!(matches!(
+                verification_redirect(original, target, 302),
+                HttpError::Other(_)
+            ));
+        }
+    }
 
     #[test]
     fn manual_verification_links_only_point_to_public_city_pages() {

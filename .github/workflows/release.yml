@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag to publish (e.g. v0.2.0)"
+        description: "Release tag to publish (e.g. v0.2.1)"
         required: true
-        default: "v0.2.0"
+        default: "v0.2.1"
 
 permissions:
   contents: write
@@ -226,7 +226,7 @@ jobs:
             > **macOS 首次打开提示**：因未配置 Apple 付费公证签名，如系统提示“已损坏”或“无法验证开发者”，请在终端执行一次 `xattr -cr /Applications/HomeViewer.app` 后正常打开。
 
             ### 核心特性
-            - **核心双源优先 + 7 大房源平台分泳道采集**：默认以**贝壳找房 + 幸福里**为核心优先源，房天下、917房产网、我爱我家、安居客移动、58同城移动自动补缺，并结合链家/贝壳公开体量参照。
+            - **默认单源 · 幸福里直连 + 7 大房源平台可选**：开箱默认采用免登录零验证码的**幸福里**纯 JSON 接口，同时支持一键切换双核优先、全源融合或房天下、贝壳找房、917房产网、我爱我家、安居客、58同城，并在小区卡片、排行与房源明细全链路展示平台来源徽章。
             - **内置设置中心与应用更新器**：支持在应用内一键检查 GitHub Releases 新版本、展示更新说明、SHA-256 完整性校验与 Windows 一键替换重启升级。
             - **实时健康遥测与容错**：单站串行礼貌抖动限速、自动熔断与冷却半开恢复、Pass-2 跨源去重、当日正常快照防覆盖保护。
             - **本地 Cookie 自主管理**：在设置/数据源面板中粘贴、验证或清除本机浏览器 Cookie（仅存本地 SQLite，绝不自动读取浏览器数据库，绝不绕过验证码）。

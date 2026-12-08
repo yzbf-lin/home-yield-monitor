@@ -341,6 +341,21 @@ async fn test_source_cookie(
 }
 
 #[tauri::command]
+async fn verify_beike_access(
+    state: State<'_, AppState>,
+    target: String,
+    city: Option<String>,
+    keyword: Option<String>,
+) -> Result<Value, String> {
+    let svc = Arc::clone(&state.service);
+    tauri::async_runtime::spawn_blocking(move || {
+        svc.verify_beike_access(&target, city.as_deref().unwrap_or(""), keyword.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn probe_sources(
     state: State<'_, AppState>,
     city: String,
@@ -651,6 +666,7 @@ pub fn run_desktop_app(paths: AppPaths) {
             update_source_config,
             update_source_cookies,
             test_source_cookie,
+            verify_beike_access,
             probe_sources,
             sync_market_history,
             get_schedule_status,

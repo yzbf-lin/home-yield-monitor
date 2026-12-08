@@ -434,6 +434,12 @@ fn handle_request(
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
             }
+            if path == "/api/sources/beike/verify" {
+                let target = body.get("target").and_then(Value::as_str).unwrap_or("");
+                let city = body.get("city").and_then(Value::as_str).unwrap_or("");
+                let keyword = body.get("keyword").and_then(Value::as_str).unwrap_or("");
+                return json_response(200, &service.verify_beike_access(target, city, keyword));
+            }
             if path == "/api/sources/probe" {
                 let city = body.get("city").and_then(|v| v.as_str()).unwrap_or("福州");
                 let keyword = body.get("keyword").and_then(|v| v.as_str()).unwrap_or("");
