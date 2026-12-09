@@ -459,6 +459,16 @@ impl HomeViewerService {
         self.db
             .finish_sync_run(run_id, succeeded, failed, run_status, &summary)?;
         let _ = self.sync_market_price_history(false);
+        if succeeded > 0 {
+            let should_deliver = !matches!(trigger_type, "test");
+            if let Err(e) = self.evaluate_and_record_briefing(trigger_type, should_deliver, false) {
+                append_log(
+                    &log_path,
+                    "WARN",
+                    &format!("[Briefing] Evaluation skipped due to error: {e}"),
+                );
+            }
+        }
         for alert in self.sources.telemetry.recent_alerts(5) {
             if alert.level == "error" || alert.level == "warn" {
                 append_log(
@@ -551,6 +561,9 @@ pub fn group_communities_for_streaming(communities: &[Community]) -> Vec<Vec<Com
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct SyncState {
     running: bool,
+    external: bool,
+    latest_run_id: Option<i64>,
+    latest_run_status: String,
     phase: String,
     message: String,
     saved_count: usize,
@@ -616,12 +629,24 @@ impl SyncCoordinator {
         force: bool,
         trigger_type: &str,
     ) -> bool {
+        if community_id.is_none()
+            && self
+                .service
+                .db
+                .get_active_external_sync_run(Some(std::process::id()), 600)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return false;
+        }
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.running {
                 return false;
             }
             guard.running = true;
+            guard.external = false;
             guard.last_error.clear();
             guard.saved_count = 0;
             guard.total_count = 0;
@@ -677,11 +702,90 @@ impl SyncCoordinator {
 
     pub(crate) fn status(&self) -> SyncState {
         let mut snap = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Ok(Some(latest)) = self.service.db.get_latest_sync_run() {
+            snap.latest_run_id = Some(latest.id);
+            snap.latest_run_status = latest.status;
+        }
         if !snap.running {
             self.service.refresh_telemetry_if_newer_in_db();
+            if let Ok(Some(ext)) = self
+                .service
+                .db
+                .get_active_external_sync_run(Some(std::process::id()), 600)
+            {
+                let saved = (ext.succeeded + ext.failed).max(0) as usize;
+                let total = ext.total_communities.max(0) as usize;
+                let label = match ext.trigger_type.as_str() {
+                    "scheduled" => "后台定时采集",
+                    "cli" => "命令行采集",
+                    _ => "后台进程采集",
+                };
+                snap.running = true;
+                snap.external = true;
+                snap.saved_count = saved;
+                snap.total_count = total;
+                snap.phase = format!(
+                    "{label}进行中（Run #{}）· 已完成 {saved}/{total}（成功 {} / 失败 {}）",
+                    ext.id, ext.succeeded, ext.failed
+                );
+                snap.message = snap.phase.clone();
+            }
         }
         snap.source_health = self.service.sources.telemetry.snapshot_summary_json();
         snap.source_alerts = self.service.sources.telemetry.recent_alerts(10);
         snap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppPaths;
+    use crate::db::Database;
+
+    #[test]
+    fn coordinator_status_surfaces_active_external_scheduled_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            root_dir: dir.path().to_path_buf(),
+            data_dir: dir.path().join("data"),
+            db_path: dir.path().join("data").join("test.db"),
+            log_dir: dir.path().join("logs"),
+            frontend_dir: dir.path().join("frontend"),
+            exe_path: dir.path().join("test.exe"),
+        };
+        let db = Database::open(&paths.db_path).unwrap();
+        let conn = rusqlite::Connection::open(&paths.db_path).unwrap();
+        let fresh_hb = now_iso();
+        conn.execute(
+            "INSERT INTO sync_runs (started_at, trigger_type, total_communities, succeeded, failed, status, summary_json) VALUES (?1, 'scheduled', 103, 56, 1, 'running', ?2)",
+            rusqlite::params![
+                fresh_hb,
+                json!({"pid": 999_999_999u64, "heartbeat_at": fresh_hb}).to_string()
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let svc = Arc::new(HomeViewerService::from_db(db, paths));
+        let coord = SyncCoordinator::new(Arc::clone(&svc));
+        let st = coord.status();
+        assert!(st.running);
+        assert!(st.external);
+        assert_eq!(st.saved_count, 57);
+        assert_eq!(st.total_count, 103);
+        assert!(st.phase.contains("后台定时采集进行中"));
+        assert!(st.phase.contains("57/103"));
+        assert_eq!(st.latest_run_id, Some(1));
+        assert!(!coord.start_async(None, true, "desktop"));
+
+        svc.db
+            .finish_sync_run(1, 102, 1, "partial", &json!({"ok": 102}))
+            .unwrap();
+        let after = coord.status();
+        assert!(!after.running);
+        assert!(!after.external);
+        assert_eq!(after.latest_run_id, Some(1));
+        assert_eq!(after.latest_run_status, "partial");
     }
 }

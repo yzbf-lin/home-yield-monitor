@@ -1,6 +1,6 @@
 [package]
 name = "home-viewer"
-version = "0.2.2"
+version = "0.3.0"
 description = "全国指定小区每日房产租售比无感监测桌面应用（Tauri v2 + Rust）"
 edition = "2021"
 
@@ -16,7 +16,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }

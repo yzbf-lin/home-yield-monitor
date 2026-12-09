@@ -576,6 +576,74 @@ export function renderTrendChart() {
     return;
   }
 
+  if (metric === "inventory") {
+    const rows = (state.selectedHistory || []).filter(
+      (h) => h.sale_count_valid != null || h.rent_count_valid != null
+    );
+    if (!rows.length) {
+      box.innerHTML = '<div class="empty-hint">暂无挂牌库存快照数据，点击上方「采集此小区」立即获取今日数据。</div>';
+      return;
+    }
+    if ($("trendSubtitle")) {
+      $("trendSubtitle").textContent = "按日追踪有效在售（主色）与整租（蓝线）挂牌套数变化，观察库存堆积或去化动向";
+    }
+    const W = 780;
+    const H = 220;
+    const pad = { top: 20, right: 24, bottom: 32, left: 56 };
+    const cw = W - pad.left - pad.right;
+    const ch = H - pad.top - pad.bottom;
+    const vals = rows.flatMap((r) => [Number(r.sale_count_valid || 0), Number(r.rent_count_valid || 0)]);
+    const maxV = Math.max(5, Math.ceil(Math.max(...vals) * 1.15));
+    const xOf = (i) => (rows.length === 1 ? pad.left + cw / 2 : pad.left + (i / (rows.length - 1)) * cw);
+    const yOf = (v) => pad.top + ch - (v / maxV) * ch;
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+      const v = maxV * (1 - t);
+      const y = pad.top + ch * t;
+      return `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />
+              <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="var(--ink-muted)" font-size="11">${Math.round(v)}</text>`;
+    });
+    const sPts = rows.map((r, i) => ({ x: xOf(i), y: yOf(Number(r.sale_count_valid || 0)), r }));
+    const rPts = rows.map((r, i) => ({ x: xOf(i), y: yOf(Number(r.rent_count_valid || 0)), r }));
+    const sLine = sPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const rLine = rPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const step = Math.max(1, Math.ceil(rows.length / 7));
+    const xLabels = sPts
+      .filter((_, i) => i % step === 0 || i === sPts.length - 1)
+      .map(
+        (p) =>
+          `<text x="${p.x}" y="${H - 8}" text-anchor="middle" fill="var(--ink-muted)" font-size="11">${p.r.snapshot_date.slice(5)}</text>`
+      );
+    const dots = sPts
+      .map(
+        (p, idx) =>
+          `<g class="inv-pt" data-idx="${idx}" style="cursor:pointer">
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="var(--accent)" stroke="var(--dot-stroke)" stroke-width="1.8" />
+            <circle cx="${rPts[idx].x.toFixed(1)}" cy="${rPts[idx].y.toFixed(1)}" r="4.2" fill="var(--river)" stroke="var(--dot-stroke)" stroke-width="1.8" />
+          </g>`
+      )
+      .join("");
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
+      ${gridLines.join("")}
+      ${sPts.length >= 2 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${sLine}" />` : ""}
+      ${rPts.length >= 2 ? `<polyline fill="none" stroke="var(--river)" stroke-width="2.2" stroke-dasharray="5 3" stroke-linecap="round" stroke-linejoin="round" points="${rLine}" />` : ""}
+      ${dots}
+      ${xLabels.join("")}
+    </svg><div class="chart-tooltip hidden" id="trendTooltip"></div>`;
+    const tip = $("trendTooltip");
+    box.querySelectorAll(".inv-pt").forEach((el) => {
+      el.addEventListener("mouseenter", (ev) => {
+        const r = rows[Number(el.dataset.idx)];
+        tip.innerHTML = `<strong>${r.snapshot_date}</strong><br/>有效在售：${r.sale_count_valid} 套<br/>有效整租：${r.rent_count_valid} 套`;
+        tip.classList.remove("hidden");
+        const rect = box.getBoundingClientRect();
+        tip.style.left = `${Math.min(rect.width - 190, Math.max(8, ev.clientX - rect.left + 14))}px`;
+        tip.style.top = `${Math.max(8, ev.clientY - rect.top - 58)}px`;
+      });
+      el.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+    });
+    return;
+  }
+
   if ($("trendSubtitle")) {
     $("trendSubtitle").textContent = "按日沉淀本地真实快照，持续观察毛/净租售比与挂牌价变动";
   }

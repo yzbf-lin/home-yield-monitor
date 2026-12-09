@@ -394,6 +394,11 @@ fn sale_page_urls(code: &str, keyword: &str, community_id: Option<&str>) -> Vec<
     vec![format!("{base}{filter}/"), format!("{base}pg2{filter}/")]
 }
 
+pub(crate) fn sale_search_url(code: &str, keyword: &str) -> Option<String> {
+    let first_page = sale_page_urls(code, keyword, None).into_iter().next()?;
+    safe_beike_listing_url(&first_page)
+}
+
 fn rent_page_url(code: &str, keyword: &str, page: usize) -> String {
     let keyword = keyword.trim();
     let search = if keyword.is_empty() {

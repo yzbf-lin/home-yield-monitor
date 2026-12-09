@@ -239,6 +239,14 @@ function bindTauriWindowControls(bar, invoke) {
   });
 }
 
+export function syncCloseButtonHint(closeToTray) {
+  const closeBtn = $("btnWinClose");
+  if (!closeBtn) return;
+  const label = closeToTray ? "最小化到系统托盘（右键托盘图标可退出）" : "关闭";
+  closeBtn.title = label;
+  closeBtn.setAttribute("aria-label", label);
+}
+
 export function initDesktopTitlebar() {
   const bar = $("desktopTitlebar");
   if (!bar) return;

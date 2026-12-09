@@ -17,6 +17,8 @@ static RE_HIST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)/history$").unwrap());
 static RE_LISTINGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)/listings$").unwrap());
+static RE_INSIGHTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)/insights$").unwrap());
 static RE_COMM_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^/api/communities/(\d+)$").unwrap());
 
@@ -172,6 +174,9 @@ fn handle_request(
             if path == "/api/desktop/status" {
                 return json_response(200, &get_desktop_status(&runtime.paths));
             }
+            if path == "/api/desktop/behavior" {
+                return json_response(200, &runtime.desktop_behavior_payload());
+            }
             if path == "/api/app/update" {
                 return json_response(200, &json!(runtime.updater.status()));
             }
@@ -201,6 +206,15 @@ fn handle_request(
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e.to_string()})),
                 };
+            }
+            if path == "/api/insights" {
+                return match runtime.market_insights_payload() {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(500, &json!({"error": e})),
+                };
+            }
+            if path == "/api/alerts/config" {
+                return json_response(200, &runtime.alert_config_payload());
             }
             if path == "/api/sources" {
                 return json_response(200, &runtime.service.get_source_config_status());
@@ -242,6 +256,13 @@ fn handle_request(
                 return match runtime.community_listings_payload(cid, snap_date, ltype, inc_ex) {
                     Ok(data) => json_response(200, &data),
                     Err(e) => json_response(500, &json!({"error": e})),
+                };
+            }
+            if let Some(caps) = RE_INSIGHTS.captures(path) {
+                let cid: i64 = caps[1].parse().unwrap_or(0);
+                return match runtime.community_insights_payload(cid) {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(e.status_code(), &json!({"error": e.into_message()})),
                 };
             }
             if path == "/api/sync/status" {
@@ -334,6 +355,18 @@ fn handle_request(
                     &json!({"started": started, "sync_state": runtime.coordinator.status()}),
                 );
             }
+            if path == "/api/alerts/config" {
+                return match runtime.update_alert_config_payload(&body) {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
+                };
+            }
+            if path == "/api/alerts/test" {
+                return match runtime.test_alert_delivery_payload() {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(500, &json!({"error": e})),
+                };
+            }
             if path == "/api/sources" {
                 return match runtime.service.update_source_config(&body) {
                     Ok(res) => json_response(200, &res),
@@ -405,6 +438,12 @@ fn handle_request(
             }
             if path == "/api/desktop/shortcut" {
                 return match manage_desktop_shortcut_action(&runtime.paths, &body) {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(400, &json!({"error": e})),
+                };
+            }
+            if path == "/api/desktop/behavior" {
+                return match runtime.update_desktop_behavior_payload(&body) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e})),
                 };

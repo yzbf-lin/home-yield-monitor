@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod analytics;
 pub mod anjuke;
 pub(crate) mod app_ops;
@@ -27,7 +28,51 @@ use crate::config::AppPaths;
 use crate::scheduler::manage_schedule_action;
 use crate::shortcuts::{get_desktop_status, manage_desktop_shortcut_action};
 use serde_json::{json, Map, Value};
-use tauri::{Manager, State, Theme};
+use std::sync::atomic::Ordering;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State, Theme, WindowEvent};
+
+const TRAY_ID: &str = "main-tray";
+
+fn sync_tray_visibility(app: &tauri::AppHandle, close_to_tray: bool) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if close_to_tray {
+        let _ = tray.set_visible(true);
+        return;
+    }
+    let main_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(true);
+    if main_visible {
+        let _ = tray.set_visible(false);
+    }
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_skip_taskbar(false);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    if let Some(rt) = app.try_state::<AppRuntime>() {
+        sync_tray_visibility(app, rt.close_to_tray.load(Ordering::Relaxed));
+    }
+}
+
+fn hide_main_window_to_tray(app: &tauri::AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(true);
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_skip_taskbar(true);
+        let _ = win.hide();
+    }
+}
 
 async fn run_blocking<F>(f: F) -> Result<Value, String>
 where
@@ -307,6 +352,33 @@ async fn manage_desktop_shortcut(
 }
 
 #[tauri::command]
+fn get_desktop_behavior(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    Ok(state.desktop_behavior_payload())
+}
+
+#[tauri::command]
+async fn update_desktop_behavior(
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+    payload: Value,
+) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    let res = run_blocking(move || rt.update_desktop_behavior_payload(&payload)).await?;
+    let enabled = res
+        .get("close_to_tray")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    sync_tray_visibility(&app, enabled);
+    Ok(res)
+}
+
+#[tauri::command]
+fn window_hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
+    hide_main_window_to_tray(&app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn export_data(
     state: State<'_, AppRuntime>,
     format: Option<String>,
@@ -351,7 +423,15 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> 
 }
 
 #[tauri::command]
-fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+fn window_close(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppRuntime>,
+) -> Result<(), String> {
+    if state.close_to_tray.load(Ordering::Relaxed) && !state.allow_exit.load(Ordering::SeqCst) {
+        hide_main_window_to_tray(&app);
+        return Ok(());
+    }
     window.close().map_err(|e| e.to_string())
 }
 
@@ -383,6 +463,43 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn get_market_insights(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.market_insights_payload()).await
+}
+
+#[tauri::command]
+async fn get_community_insights(
+    state: State<'_, AppRuntime>,
+    community_id: i64,
+) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || {
+        rt.community_insights_payload(community_id)
+            .map_err(OpError::into_message)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_alert_config(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || Ok(rt.alert_config_payload())).await
+}
+
+#[tauri::command]
+async fn update_alert_config(state: State<'_, AppRuntime>, payload: Value) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.update_alert_config_payload(&payload)).await
+}
+
+#[tauri::command]
+async fn test_alert_delivery(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.test_alert_delivery_payload()).await
+}
+
+#[tauri::command]
 async fn get_app_update_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
     Ok(json!(state.updater.status()))
 }
@@ -411,7 +528,14 @@ async fn install_app_update(
     state: State<'_, AppRuntime>,
 ) -> Result<Value, String> {
     let rt = state.inner().clone();
-    run_blocking(move || rt.install_update_and_schedule_exit(move || app.exit(0))).await
+    let allow_exit = rt.allow_exit.clone();
+    run_blocking(move || {
+        rt.install_update_and_schedule_exit(move || {
+            allow_exit.store(true, Ordering::SeqCst);
+            app.exit(0);
+        })
+    })
+    .await
 }
 
 pub fn run_desktop_app(paths: AppPaths) {
@@ -420,14 +544,77 @@ pub fn run_desktop_app(paths: AppPaths) {
         "Desktop mode started (Tauri v2 frameless WebView2)",
     )
     .expect("failed to initialize HomeViewerService");
+    let initial_close_to_tray = runtime.close_to_tray.load(Ordering::Relaxed);
 
     tauri::Builder::default()
         .manage(runtime)
         .setup(move |app| {
+            let show_item = MenuItem::with_id(app, "tray_show", "显示主窗口", true, None::<&str>)?;
+            let hide_item =
+                MenuItem::with_id(app, "tray_hide", "隐藏到系统托盘", true, None::<&str>)?;
+            let sync_item =
+                MenuItem::with_id(app, "tray_sync", "立即采集今日数据", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "完全退出", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &hide_item, &sync_item, &sep, &quit_item],
+            )?;
+
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+                .tooltip("小区租售比日度监测台（点击显示主窗口）")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_show" => show_main_window(app),
+                    "tray_hide" => hide_main_window_to_tray(app),
+                    "tray_sync" => {
+                        if let Some(rt) = app.try_state::<AppRuntime>() {
+                            let _ = rt.coordinator.start_async(None, true, "tray");
+                        }
+                    }
+                    "tray_quit" => {
+                        if let Some(rt) = app.try_state::<AppRuntime>() {
+                            rt.allow_exit.store(true, Ordering::SeqCst);
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        show_main_window(tray.app_handle());
+                    }
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder.build(app)?;
+            sync_tray_visibility(app.handle(), initial_close_to_tray);
+
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_focus();
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let rt = window.state::<AppRuntime>();
+                if rt.close_to_tray.load(Ordering::Relaxed) && !rt.allow_exit.load(Ordering::SeqCst)
+                {
+                    api.prevent_close();
+                    hide_main_window_to_tray(window.app_handle());
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_overview,
@@ -437,6 +624,11 @@ pub fn run_desktop_app(paths: AppPaths) {
             batch_add_communities,
             get_community_history,
             get_community_listings,
+            get_market_insights,
+            get_community_insights,
+            get_alert_config,
+            update_alert_config,
+            test_alert_delivery,
             add_community,
             update_community,
             delete_community,
@@ -453,6 +645,8 @@ pub fn run_desktop_app(paths: AppPaths) {
             manage_schedule,
             cmd_get_desktop_status,
             manage_desktop_shortcut,
+            get_desktop_behavior,
+            update_desktop_behavior,
             get_app_update_status,
             check_app_update,
             download_app_update,
@@ -462,6 +656,7 @@ pub fn run_desktop_app(paths: AppPaths) {
             window_minimize,
             window_toggle_maximize,
             window_close,
+            window_hide_to_tray,
             window_start_dragging,
             window_get_state,
             window_toggle_pin,

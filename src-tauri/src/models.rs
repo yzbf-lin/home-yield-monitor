@@ -181,11 +181,19 @@ pub struct BenchmarkInfo {
     pub property_type: String,
     pub total_households: String,
     pub property_fee: String,
+    #[serde(default)]
+    pub property_rights: String,
+    #[serde(default)]
+    pub plot_ratio: String,
     pub benchmark_price_sqm: Option<f64>,
     pub benchmark_mom_pct: Option<f64>,
     pub weekly_price_sqm: Option<f64>,
     pub weekly_wow_pct: Option<f64>,
     pub bizcircle_price_sqm: Option<f64>,
+    #[serde(default)]
+    pub deal_count_90d: Option<i64>,
+    #[serde(default)]
+    pub deal_avg_price_sqm: Option<f64>,
     pub heat_level: String,
     pub source_url: String,
     #[serde(default)]
@@ -200,6 +208,8 @@ pub struct LianjiaSupplyInfo {
     pub sale_count: Option<i64>,
     pub rent_count: Option<i64>,
     pub deal_count: Option<i64>,
+    #[serde(default)]
+    pub deal_avg_price_sqm: Option<f64>,
     #[serde(default)]
     pub provider: String,
 }

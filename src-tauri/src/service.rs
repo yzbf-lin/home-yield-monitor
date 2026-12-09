@@ -1,4 +1,5 @@
 mod input;
+mod insights;
 mod sync;
 
 pub use input::BatchAddItem;
@@ -16,6 +17,7 @@ use crate::models::{default_cost_params, Community};
 use crate::sources::{supports_cookie, HealthState, SourceConfig, SourceManager};
 use anyhow::{anyhow, Result};
 use input::{infer_search_keyword, CommunityPatch};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -23,6 +25,13 @@ use std::sync::Arc;
 const SETTING_DATA_SOURCE_CONFIG: &str = "data_source_config";
 const SETTING_SOURCE_TELEMETRY: &str = "source_health_telemetry";
 const SETTING_SOURCE_COOKIES: &str = "source_cookies";
+const SETTING_DESKTOP_BEHAVIOR: &str = "desktop_behavior";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopBehaviorConfig {
+    #[serde(default)]
+    pub close_to_tray: bool,
+}
 
 pub struct HomeViewerService {
     pub(crate) paths: AppPaths,
@@ -43,6 +52,23 @@ impl HomeViewerService {
         svc.load_persisted_telemetry();
         svc.load_persisted_cookies();
         svc
+    }
+
+    pub fn load_desktop_behavior(&self) -> DesktopBehaviorConfig {
+        match self.db.get_setting(SETTING_DESKTOP_BEHAVIOR) {
+            Ok(Some(raw)) => serde_json::from_str::<DesktopBehaviorConfig>(&raw).unwrap_or_default(),
+            _ => DesktopBehaviorConfig::default(),
+        }
+    }
+
+    pub fn update_desktop_behavior(&self, payload: &Value) -> Result<DesktopBehaviorConfig> {
+        let mut cfg = self.load_desktop_behavior();
+        if let Some(v) = payload.get("close_to_tray").and_then(Value::as_bool) {
+            cfg.close_to_tray = v;
+        }
+        self.db
+            .set_setting(SETTING_DESKTOP_BEHAVIOR, &serde_json::to_string(&cfg)?)?;
+        Ok(cfg)
     }
 
     fn load_persisted_cookies(&self) {
@@ -240,7 +266,8 @@ impl HomeViewerService {
 
         if sid == "beike" {
             self.refresh_telemetry_if_newer_in_db();
-            if map.get(&sid).map(String::as_str).unwrap_or_default() == clean {
+            let previous = map.get(&sid).map(String::as_str).unwrap_or_default();
+            if crate::beike::session::validate_beike_cookie_header(previous).as_deref() == Ok(clean.as_str()) {
                 return Ok(self.get_source_config_status());
             }
         }
@@ -1030,6 +1057,13 @@ impl HomeViewerService {
         type DistrictCommunityEntry = (Community, Option<crate::models::DailySnapshot>);
         type DistrictGroupMap = BTreeMap<(String, String), Vec<DistrictCommunityEntry>>;
 
+        let alert_cfg = self.load_alert_config();
+        let recent_by_comm = self
+            .db
+            .get_recent_listings_all_communities(30)
+            .unwrap_or_default();
+        let dist_12m = self.district_12m_change_map();
+
         let mut items: Vec<Value> = Vec::with_capacity(communities.len());
         let mut dist_groups: DistrictGroupMap = BTreeMap::new();
 
@@ -1047,6 +1081,24 @@ impl HomeViewerService {
                 .as_ref()
                 .map(|s| s.snapshot_date == today && s.status != "failed")
                 .unwrap_or(false);
+
+            let recent_listings = recent_by_comm.get(&cid).map(Vec::as_slice).unwrap_or(&[]);
+            let dynamics = crate::analytics::compute_community_dynamics(
+                comm,
+                &history,
+                recent_listings,
+                alert_cfg.min_bargain_discount_pct,
+            );
+            let dist_chg = dist_12m
+                .get(&comm.district)
+                .or_else(|| dist_12m.get("全城"))
+                .copied();
+            let assessment = crate::analytics::compute_asset_assessment(
+                comm,
+                latest.as_ref(),
+                &dynamics,
+                dist_chg,
+            );
 
             let history_points: Vec<Value> = history
                 .iter()
@@ -1081,6 +1133,25 @@ impl HomeViewerService {
                 "deltas": deltas,
                 "synced_today": synced_today,
                 "history_points": history_points,
+                "insights_summary": {
+                    "total_score": assessment.total_score,
+                    "grade": assessment.grade,
+                    "yield_score": assessment.yield_score,
+                    "liquidity_score": assessment.liquidity_score,
+                    "durability_score": assessment.durability_score,
+                    "sample_confidence": dynamics.sample_confidence,
+                    "sample_confidence_label": dynamics.sample_confidence_label,
+                    "dispersion_pct": dynamics.dispersion_pct,
+                    "yield_driver": dynamics.yield_driver,
+                    "yield_driver_label": dynamics.yield_driver_label,
+                    "avg_sale_dom_days": dynamics.avg_sale_dom_days,
+                    "price_cut_count": dynamics.price_cut_count,
+                    "bargain_count": dynamics.bargains.len(),
+                    "months_of_inventory": assessment.liquidity.months_of_inventory,
+                    "property_rights_label": assessment.quality.property_rights_label,
+                    "build_year": assessment.quality.build_year,
+                    "risk_flag_count": assessment.quality.risk_flags.len(),
+                },
             }));
         }
 
@@ -1329,5 +1400,32 @@ mod beike_cookie_edit_tests {
         save(&restored, "");
         assert!(!restored.sources.has_platform_cookie("beike"));
         assert_eq!(open().sources.telemetry.export_json(), before);
+    }
+
+    #[test]
+    fn desktop_behavior_persists_close_to_tray_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            root_dir: dir.path().to_path_buf(),
+            data_dir: dir.path().join("data"),
+            db_path: dir.path().join("data").join("test.db"),
+            log_dir: dir.path().join("logs"),
+            frontend_dir: dir.path().join("frontend"),
+            exe_path: dir.path().join("test.exe"),
+        };
+        let open =
+            || HomeViewerService::from_db(Database::open(&paths.db_path).unwrap(), paths.clone());
+        let svc = open();
+        assert!(!svc.load_desktop_behavior().close_to_tray);
+        let updated = svc
+            .update_desktop_behavior(&json!({ "close_to_tray": true }))
+            .unwrap();
+        assert!(updated.close_to_tray);
+        assert!(open().load_desktop_behavior().close_to_tray);
+        let disabled = svc
+            .update_desktop_behavior(&json!({ "close_to_tray": false }))
+            .unwrap();
+        assert!(!disabled.close_to_tray);
+        assert!(!open().load_desktop_behavior().close_to_tray);
     }
 }

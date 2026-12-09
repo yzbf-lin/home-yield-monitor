@@ -130,6 +130,9 @@ CREATE INDEX IF NOT EXISTS idx_listings_snapshot
 CREATE INDEX IF NOT EXISTS idx_listings_comm_date
     ON listing_records(community_id, snapshot_date DESC, listing_type);
 
+CREATE INDEX IF NOT EXISTS idx_listings_date_comm
+    ON listing_records(snapshot_date DESC, community_id);
+
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT NOT NULL,
@@ -164,12 +167,36 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS market_briefings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    briefing_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    trigger_type TEXT NOT NULL DEFAULT 'manual',
+    headline TEXT NOT NULL,
+    alert_count INTEGER NOT NULL DEFAULT 0,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    delivery_status TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_briefings_date
+    ON market_briefings(created_at DESC);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncRecoveryPolicy {
     StaleOnly,
     InterruptInteractiveAndStale,
+}
+
+pub struct BriefingInsert<'a> {
+    pub briefing_date: &'a str,
+    pub created_at: &'a str,
+    pub trigger_type: &'a str,
+    pub headline: &'a str,
+    pub alert_count: usize,
+    pub summary: &'a Value,
+    pub delivery: &'a Value,
 }
 
 #[derive(Debug, Clone)]
@@ -727,6 +754,32 @@ impl Database {
         Ok(out)
     }
 
+    fn row_to_listing(row: &Row) -> rusqlite::Result<ListingRecord> {
+        Ok(ListingRecord {
+            id: Some(row.get("id")?),
+            snapshot_id: Some(row.get("snapshot_id")?),
+            community_id: Some(row.get("community_id")?),
+            snapshot_date: Some(row.get("snapshot_date")?),
+            listing_type: row.get("listing_type")?,
+            source: row.get("source")?,
+            source_listing_id: row.get("source_listing_id")?,
+            title: row.get("title")?,
+            community_label: row.get("community_label")?,
+            area_sqm: row.get("area_sqm")?,
+            total_price_wan: row.get("total_price_wan")?,
+            unit_price_sqm: row.get("unit_price_sqm")?,
+            monthly_rent: row.get("monthly_rent")?,
+            rent_per_sqm_month: row.get("rent_per_sqm_month")?,
+            rooms: row.get("rooms")?,
+            orientation: row.get("orientation")?,
+            rent_mode: row.get("rent_mode")?,
+            is_outlier: row.get::<_, i64>("is_outlier")? != 0,
+            excluded_reason: row.get("excluded_reason")?,
+            url: row.get("url")?,
+            captured_at: row.get("captured_at")?,
+        })
+    }
+
     pub fn get_listings_for_snapshot(
         &self,
         community_id: i64,
@@ -768,45 +821,80 @@ impl Database {
         sql.push_str(" ORDER BY is_outlier ASC, area_sqm ASC");
 
         let mut stmt = conn.prepare(&sql)?;
-        let mapper = |row: &Row| -> rusqlite::Result<ListingRecord> {
-            Ok(ListingRecord {
-                id: Some(row.get("id")?),
-                snapshot_id: Some(row.get("snapshot_id")?),
-                community_id: Some(row.get("community_id")?),
-                snapshot_date: Some(row.get("snapshot_date")?),
-                listing_type: row.get("listing_type")?,
-                source: row.get("source")?,
-                source_listing_id: row.get("source_listing_id")?,
-                title: row.get("title")?,
-                community_label: row.get("community_label")?,
-                area_sqm: row.get("area_sqm")?,
-                total_price_wan: row.get("total_price_wan")?,
-                unit_price_sqm: row.get("unit_price_sqm")?,
-                monthly_rent: row.get("monthly_rent")?,
-                rent_per_sqm_month: row.get("rent_per_sqm_month")?,
-                rooms: row.get("rooms")?,
-                orientation: row.get("orientation")?,
-                rent_mode: row.get("rent_mode")?,
-                is_outlier: row.get::<_, i64>("is_outlier")? != 0,
-                excluded_reason: row.get("excluded_reason")?,
-                url: row.get("url")?,
-                captured_at: row.get("captured_at")?,
-            })
-        };
-
         let mut out = Vec::new();
         if let Some(lt) = filter_type {
-            let rows = stmt.query_map(params![community_id, target_date, lt], mapper)?;
+            let rows = stmt.query_map(params![community_id, target_date, lt], Self::row_to_listing)?;
             for r in rows {
                 out.push(r?);
             }
         } else {
-            let rows = stmt.query_map(params![community_id, target_date], mapper)?;
+            let rows = stmt.query_map(params![community_id, target_date], Self::row_to_listing)?;
             for r in rows {
                 out.push(r?);
             }
         }
         Ok(out)
+    }
+
+    pub fn get_recent_listings_for_community(
+        &self,
+        community_id: i64,
+        max_dates: i64,
+    ) -> Result<Vec<ListingRecord>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT * FROM listing_records
+            WHERE community_id = ?1
+              AND (excluded_reason = '' OR excluded_reason IS NULL)
+              AND snapshot_date IN (
+                  SELECT DISTINCT snapshot_date FROM daily_snapshots
+                  WHERE community_id = ?1
+                  ORDER BY snapshot_date DESC
+                  LIMIT ?2
+              )
+            ORDER BY snapshot_date ASC, id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![community_id, max_dates.clamp(1, 90)], Self::row_to_listing)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_recent_listings_all_communities(
+        &self,
+        max_dates: i64,
+    ) -> Result<std::collections::HashMap<i64, Vec<ListingRecord>>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            r#"
+            WITH recent_dates AS (
+                SELECT community_id, snapshot_date,
+                       ROW_NUMBER() OVER (PARTITION BY community_id ORDER BY snapshot_date DESC) AS rn
+                FROM (SELECT DISTINCT community_id, snapshot_date FROM daily_snapshots)
+            )
+            SELECT l.*
+            FROM listing_records l
+            INNER JOIN recent_dates r
+                ON l.community_id = r.community_id AND l.snapshot_date = r.snapshot_date
+            WHERE r.rn <= ?1
+              AND (l.excluded_reason = '' OR l.excluded_reason IS NULL)
+            ORDER BY l.community_id ASC, l.snapshot_date ASC, l.id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![max_dates.clamp(1, 90)], Self::row_to_listing)?;
+        let mut grouped: std::collections::HashMap<i64, Vec<ListingRecord>> =
+            std::collections::HashMap::new();
+        for r in rows {
+            let rec = r?;
+            if let Some(cid) = rec.community_id {
+                grouped.entry(cid).or_default().push(rec);
+            }
+        }
+        Ok(grouped)
     }
 
     pub fn start_sync_run(&self, trigger_type: &str, total_communities: usize) -> Result<i64> {
@@ -957,28 +1045,70 @@ impl Database {
     pub fn list_sync_runs(&self, limit: i64) -> Result<Vec<SyncRunRecord>> {
         let conn = self.connect()?;
         let mut stmt = conn.prepare("SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?1")?;
-        let rows = stmt.query_map(params![limit], |row| {
-            let s_json: Option<String> = row.get("summary_json")?;
-            let summary = s_json
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_else(|| json!({}));
-            Ok(SyncRunRecord {
-                id: row.get("id")?,
-                started_at: row.get("started_at")?,
-                finished_at: row.get("finished_at")?,
-                trigger_type: row.get("trigger_type")?,
-                total_communities: row.get("total_communities")?,
-                succeeded: row.get("succeeded")?,
-                failed: row.get("failed")?,
-                status: row.get("status")?,
-                summary,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit], Self::row_to_sync_run)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    fn row_to_sync_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncRunRecord> {
+        let s_json: Option<String> = row.get("summary_json")?;
+        let summary = s_json
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({}));
+        Ok(SyncRunRecord {
+            id: row.get("id")?,
+            started_at: row.get("started_at")?,
+            finished_at: row.get("finished_at")?,
+            trigger_type: row.get("trigger_type")?,
+            total_communities: row.get("total_communities")?,
+            succeeded: row.get("succeeded")?,
+            failed: row.get("failed")?,
+            status: row.get("status")?,
+            summary,
+        })
+    }
+
+    pub fn get_latest_sync_run(&self) -> Result<Option<SyncRunRecord>> {
+        Ok(self.list_sync_runs(1)?.into_iter().next())
+    }
+
+    pub fn get_active_external_sync_run(
+        &self,
+        ignore_pid: Option<u32>,
+        max_heartbeat_age_secs: i64,
+    ) -> Result<Option<SyncRunRecord>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM sync_runs WHERE status = 'running' ORDER BY id DESC LIMIT 4",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_sync_run)?;
+        let now_dt = Local::now().naive_local();
+        let max_age = max_heartbeat_age_secs.max(30);
+        for row in rows {
+            let run = row?;
+            if let Some(my_pid) = ignore_pid {
+                if run.summary.get("pid").and_then(Value::as_u64) == Some(u64::from(my_pid)) {
+                    continue;
+                }
+            }
+            let ts_str = run
+                .summary
+                .get("heartbeat_at")
+                .and_then(Value::as_str)
+                .unwrap_or(run.started_at.as_str());
+            let parsed = NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%d %H:%M:%S")
+                .or_else(|_| NaiveDateTime::parse_from_str(ts_str, "%Y-%m-%dT%H:%M:%S"));
+            if let Ok(dt) = parsed {
+                let age_secs = now_dt.signed_duration_since(dt).num_seconds();
+                if (-300..=max_age).contains(&age_secs) {
+                    return Ok(Some(run));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn upsert_market_price_history(
@@ -1174,5 +1304,58 @@ impl Database {
             params![key, value, now_iso()],
         )?;
         Ok(())
+    }
+
+    pub fn save_market_briefing(&self, rec: &BriefingInsert<'_>) -> Result<i64> {
+        let conn = self.connect()?;
+        conn.execute(
+            "INSERT INTO market_briefings (
+                briefing_date, created_at, trigger_type, headline, alert_count, summary_json, delivery_status
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                rec.briefing_date,
+                rec.created_at,
+                rec.trigger_type,
+                rec.headline,
+                rec.alert_count as i64,
+                serde_json::to_string(rec.summary)?,
+                serde_json::to_string(rec.delivery)?,
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        let _ = conn.execute(
+            "DELETE FROM market_briefings WHERE id NOT IN (SELECT id FROM market_briefings ORDER BY id DESC LIMIT 30)",
+            [],
+        );
+        Ok(id)
+    }
+
+    pub fn list_market_briefings(&self, limit: usize) -> Result<Vec<Value>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, briefing_date, created_at, trigger_type, headline, alert_count, summary_json, delivery_status
+             FROM market_briefings
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 50) as i64], |row| {
+            let summary_raw: String = row.get(6)?;
+            let delivery_raw: String = row.get(7)?;
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "briefing_date": row.get::<_, String>(1)?,
+                "created_at": row.get::<_, String>(2)?,
+                "trigger_type": row.get::<_, String>(3)?,
+                "headline": row.get::<_, String>(4)?,
+                "alert_count": row.get::<_, i64>(5)?,
+                "briefing": serde_json::from_str::<Value>(&summary_raw).unwrap_or_else(|_| json!({})),
+                "delivery": serde_json::from_str::<Value>(&delivery_raw).unwrap_or_else(|_| json!({})),
+            }))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }

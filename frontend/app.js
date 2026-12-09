@@ -20,6 +20,8 @@ import {
   renderSnapshotSourceBadges,
   normalizeListingUrl,
   computeNetYieldPreview,
+  listingTrackingKey,
+  assetGradeClass,
   sortItems,
   scopeColor,
   isUpdateAvailableState,
@@ -30,6 +32,7 @@ import {
   isDesktopMode,
   api,
   openExternalUrl,
+  hideWindowToTray,
   exportNativeData,
 } from "./js/api.js";
 import {
@@ -65,12 +68,23 @@ import {
   bindSourceEvents,
 } from "./js/sources.js";
 import {
+  refreshMarketInsights,
+  renderMarketRadarPanel,
+  renderAssetAssessmentCard,
+  syncLeverageInputs,
+  renderLeveragePreview,
+  renderRoomCohortHtml,
+  renderAlertSettingsForm,
+  bindInsightsEvents,
+} from "./js/insights.js";
+import {
   initTheme,
   applyTheme,
   findPalette,
   getThemeState,
   toggleLightDark,
   updateTitlebarContext,
+  syncCloseButtonHint,
   initDesktopTitlebar,
   bindThemeEvents,
 } from "./js/chrome.js";
@@ -435,6 +449,7 @@ function renderOverviewPanorama() {
   renderHomeDistrictAndTopTracks(summary, validItems, maxYield);
   renderDistrictComparisonPanel(ov, summary);
   renderLeaderboardPanel(scopedItems, distFilter);
+  renderMarketRadarPanel();
   updateAllGliders();
 }
 
@@ -564,7 +579,11 @@ function renderDistrictComparisonPanel(ov, summary) {
 
 function renderLeaderboardPanel(scopedItems, distFilter) {
   const q = ($("sidebarFilter").value || "").trim().toLowerCase();
+  const confFilter = state.lbConfFilter || "all";
   const filtered = scopedItems.filter((it) => {
+    const ins = it.insights_summary || {};
+    if (confFilter === "high" && ins.sample_confidence !== "high") return false;
+    if (confFilter === "reliable" && ins.sample_confidence === "low") return false;
     if (!q) return true;
     const c = it.community;
     return (
@@ -576,27 +595,41 @@ function renderLeaderboardPanel(scopedItems, distFilter) {
   const ranked = sortItems(filtered, state.lbSort);
   $("leaderboardTitle").textContent =
     distFilter === "ALL"
-      ? `全部监控楼盘租售比排行榜（${ranked.length} 项）`
-      : `${distFilter} 监控楼盘租售比排行榜（${ranked.length} 项）`;
+      ? `全部监控楼盘资产排行（${ranked.length} 项）`
+      : `${distFilter} 监控楼盘资产排行（${ranked.length} 项）`;
 
   $("leaderboardTbody").innerHTML = ranked
     .map((it, idx) => {
       const c = it.community;
       const s = it.latest || {};
-      const ratio = s.price_to_monthly_rent ? `1:${Math.round(s.price_to_monthly_rent)}` : "—";
-      const samples = s.sale_count_valid != null ? `${s.sale_count_valid} / ${s.rent_count_valid}` : "未采集";
+      const ins = it.insights_summary || {};
+      const samples = s.sale_count_valid != null ? `${s.sale_count_valid}/${s.rent_count_valid}` : "未采集";
       const srcHtml = renderSnapshotSourceBadges(s, true) || '<span style="color:var(--ink-muted)">—</span>';
+      const gradeHtml = ins.grade
+        ? `<span class="grade-pill ${assetGradeClass(ins.grade)}" title="收益${fmt(ins.yield_score, 1)} · 流动${fmt(ins.liquidity_score, 1)} · 质地${fmt(ins.durability_score, 1)}">${escapeHtml(ins.grade)} ${fmt(ins.total_score, 0)}</span>`
+        : "—";
+      const confCls =
+        ins.sample_confidence === "high"
+          ? "tag-ok"
+          : ins.sample_confidence === "medium"
+            ? "tag-muted"
+            : "tag-warn";
+      const confTag = ins.sample_confidence_label
+        ? ` <span class="tag-pill ${confCls}" style="font-size:10.5px;padding:1px 5px">${escapeHtml(ins.sample_confidence_label)}</span>`
+        : "";
+      const dispDom = `${ins.dispersion_pct != null ? fmt(ins.dispersion_pct, 0, "%") : "—"} / ${ins.avg_sale_dom_days != null ? `${fmt(ins.avg_sale_dom_days, 0)}天` : "—"}`;
       return `<tr class="lb-row" data-cid="${c.id}">
         <td class="num-col" style="color:var(--ink-muted)">${idx + 1}</td>
         <td><span class="tag-pill tag-muted">${escapeHtml(c.district || c.city)}</span></td>
         <td><strong>${escapeHtml(c.display_name)}</strong></td>
+        <td class="num-col">${gradeHtml}</td>
         <td>${srcHtml}</td>
         <td class="num-col" style="color:var(--accent);font-weight:700">${fmt(s.annual_yield_pct, 2, "%")}</td>
         <td class="num-col" style="color:var(--river);font-weight:600">${fmt(s.net_annual_yield_pct, 2, "%")}</td>
-        <td class="num-col">${ratio}</td>
         <td class="num-col">${fmt(s.sale_unit_median, 0, " 元/㎡")}</td>
         <td class="num-col">${fmt(s.rent_unit_median, 2, " 元/㎡·月")}</td>
-        <td class="num-col">${samples}</td>
+        <td class="num-col tabular" style="font-size:11.5px;color:var(--ink-secondary)">${dispDom}</td>
+        <td class="num-col tabular">${samples}${confTag}</td>
       </tr>`;
     })
     .join("");
@@ -619,7 +652,10 @@ function applyDetailSubTab(tabName) {
   if ($("detailTabTrend")) $("detailTabTrend").classList.toggle("hidden", state.detailTab !== "trend");
   if ($("detailTabNetlab")) $("detailTabNetlab").classList.toggle("hidden", state.detailTab !== "netlab");
   if ($("detailTabAudit")) $("detailTabAudit").classList.toggle("hidden", state.detailTab !== "audit");
-  if (state.detailTab === "netlab") renderNetWaterfall();
+  if (state.detailTab === "netlab") {
+    renderNetWaterfall();
+    renderLeveragePreview();
+  }
   updateAllGliders();
 }
 
@@ -789,6 +825,7 @@ function applyLiveNetPreview() {
   $("mNetSub").innerHTML = `净回本 ${fmt(res.netPayback, 1, " 年")} · <span style="white-space:nowrap">综合成本 ${fmt(res.effSale, 0, "元/㎡")}</span>`;
   renderRuler(s.annual_yield_pct, res.netYield, s.price_to_monthly_rent);
   renderNetWaterfall();
+  renderLeveragePreview();
 }
 
 function renderListingsAudit() {
@@ -807,71 +844,87 @@ function renderListingsAudit() {
 
   const thead = $("listingsThead");
   const tbody = $("listingsTbody");
+  const metaMap = (state.selectedInsights && state.selectedInsights.dynamics && state.selectedInsights.dynamics.listing_meta) || {};
 
   if (tab === "sale") {
     thead.innerHTML = `<tr>
       <th>房源标题（点击查看原页）</th>
-      <th>标注小区</th>
       <th>来源</th>
       <th>户型</th>
       <th class="num-col">面积</th>
-      <th class="num-col">总价</th>
-      <th class="num-col">单价</th>
+      <th class="num-col">总价 / 调价</th>
+      <th class="num-col">单价 / 折价</th>
+      <th class="num-col">单套净回报</th>
+      <th class="num-col">在架</th>
       <th>状态</th>
     </tr>`;
   } else {
     thead.innerHTML = `<tr>
       <th>房源标题（点击查看原页）</th>
-      <th>标注小区</th>
       <th>来源</th>
       <th>方式 / 户型</th>
       <th class="num-col">面积</th>
-      <th class="num-col">月租金</th>
+      <th class="num-col">月租金 / 调价</th>
       <th class="num-col">单位月租</th>
+      <th class="num-col">在架</th>
       <th>状态</th>
     </tr>`;
   }
 
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-hint">暂无${tab === "sale" ? "在售二手房" : "整租房源"}样本</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${tab === "sale" ? 9 : 8}" class="empty-hint">暂无${tab === "sale" ? "在售二手房" : "整租房源"}样本</td></tr>`;
     return;
   }
 
   tbody.innerHTML = filtered
     .map((r) => {
       const trCls = r.excluded_reason ? "row-excluded" : r.is_outlier ? "row-outlier" : "";
+      const dm = metaMap[listingTrackingKey(r)] || null;
       let badge = '<span class="tag-pill tag-ok">参与统计</span>';
       if (r.excluded_reason) {
         badge = `<span class="tag-pill tag-muted">${escapeHtml(EXCLUDED_LABELS[r.excluded_reason] || r.excluded_reason)}</span>`;
       } else if (r.is_outlier) {
         badge = '<span class="tag-pill tag-warn">IQR 异常值</span>';
+      } else if (dm && dm.is_bargain) {
+        badge = '<span class="tag-pill tag-ok">低估笋盘</span>';
       }
       const listingUrl = normalizeListingUrl(r.url);
+      const newBadge = dm && dm.is_new ? '<span class="tag-pill tag-muted" style="margin-right:4px;font-size:10px">新</span>' : "";
       const titleCell = listingUrl
-        ? `<a class="listing-link" href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(r.title)}">${escapeHtml(r.title || r.source_listing_id)}</a>`
-        : escapeHtml(r.title || r.source_listing_id);
+        ? `${newBadge}<a class="listing-link" href="${escapeHtml(listingUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(r.title)}">${escapeHtml(r.title || r.source_listing_id)}</a>`
+        : `${newBadge}${escapeHtml(r.title || r.source_listing_id)}`;
       const srcBadge = renderSourceBadge(r.source || "");
+      const domTxt = dm ? `${dm.days_on_market}天` : "—";
+      const chgBadge =
+        dm && dm.price_change_pct != null && Math.abs(dm.price_change_pct) >= 0.5
+          ? `<div class="listing-sub-chg ${dm.price_change_pct < 0 ? "is-cut" : "is-hike"}">${dm.price_change_pct < 0 ? "↓" : "↑"} ${fmt(Math.abs(dm.price_change_pct), 1, "%")}</div>`
+          : "";
 
       if (tab === "sale") {
+        const discPart =
+          dm && dm.discount_vs_median_pct != null && Math.abs(dm.discount_vs_median_pct) >= 1
+            ? `<div class="listing-sub-chg ${dm.discount_vs_median_pct > 0 ? "is-cut" : ""}">${dm.discount_vs_median_pct > 0 ? `较中位-${fmt(dm.discount_vs_median_pct, 1, "%")}` : `较中位+${fmt(-dm.discount_vs_median_pct, 1, "%")}`}</div>`
+            : "";
         return `<tr class="${trCls}">
           <td>${titleCell}</td>
-          <td>${escapeHtml(r.community_label || "—")}</td>
           <td>${srcBadge}</td>
           <td>${escapeHtml(r.rooms || "—")}</td>
           <td class="num-col">${fmt(r.area_sqm, 1, "㎡")}</td>
-          <td class="num-col">${fmt(r.total_price_wan, 1, "万")}</td>
-          <td class="num-col"><strong>${fmt(r.unit_price_sqm, 0, "元/㎡")}</strong></td>
+          <td class="num-col">${fmt(r.total_price_wan, 1, "万")}${chgBadge}</td>
+          <td class="num-col"><strong>${fmt(r.unit_price_sqm, 0, "元/㎡")}</strong>${discPart}</td>
+          <td class="num-col" style="color:var(--river);font-weight:600">${dm ? fmt(dm.listing_net_yield_pct, 2, "%") : "—"}</td>
+          <td class="num-col tabular" style="color:var(--ink-secondary)">${domTxt}</td>
           <td>${badge}</td>
         </tr>`;
       }
       return `<tr class="${trCls}">
         <td>${titleCell}</td>
-        <td>${escapeHtml(r.community_label || "—")}</td>
         <td>${srcBadge}</td>
         <td>${escapeHtml([r.rent_mode, r.rooms].filter(Boolean).join(" · ") || "—")}</td>
         <td class="num-col">${fmt(r.area_sqm, 1, "㎡")}</td>
-        <td class="num-col">${fmt(r.monthly_rent, 0, "元/月")}</td>
+        <td class="num-col">${fmt(r.monthly_rent, 0, "元/月")}${chgBadge}</td>
         <td class="num-col"><strong>${fmt(r.rent_per_sqm_month, 2, "元/㎡·月")}</strong></td>
+        <td class="num-col tabular" style="color:var(--ink-secondary)">${domTxt}</td>
         <td>${badge}</td>
       </tr>`;
     })
@@ -911,7 +964,7 @@ function renderBenchmarkTab() {
     ["整租 P25 ~ P75", snap.rent_unit_p25 ? `${fmt(snap.rent_unit_p25, 2)} ~ ${fmt(snap.rent_unit_p75, 2)} 元/㎡·月` : "—"],
     [`${ljProviderLabel}实时在售 / 在租`, `${snap.lj_sale_count ?? "—"} 套 / ${snap.lj_rent_count ?? "—"} 套`],
     ["建筑年代 / 总户数", [bm.build_year ? bm.build_year + "年" : "", bm.total_households].filter(Boolean).join(" · ") || "—"],
-    ["物业费 / 交易热度", [bm.property_fee, bm.heat_level ? "热度:" + bm.heat_level : ""].filter(Boolean).join(" · ") || "—"],
+    ["产权 / 物业费", [bm.property_rights, bm.property_fee].filter(Boolean).join(" · ") || "—"],
     ["小区地址", bm.address || lj.region || "—"],
   ];
 
@@ -994,6 +1047,7 @@ function renderBenchmarkTab() {
           `<div class="bm-card"><div class="bm-k">${escapeHtml(k)}</div><div class="bm-v tabular">${escapeHtml(v)}</div></div>`
       )
       .join("") +
+    renderRoomCohortHtml() +
     breakdownHtml +
     attemptsHtml;
 }
@@ -1126,17 +1180,24 @@ async function selectCommunity(cid) {
   const modeChanged = state.viewMode !== "detail";
   state.viewMode = "detail";
   state.selectedId = cid;
+  state.selectedInsights = null;
   renderSidebar();
   applyViewMode(modeChanged);
+  renderAssetAssessmentCard();
 
   try {
-    const [histRes, listRes] = await Promise.all([
+    const [histRes, listRes, insRes] = await Promise.all([
       api(`/api/communities/${cid}/history?days=90`),
       api(`/api/communities/${cid}/listings?include_excluded=${state.includeExcluded ? 1 : 0}`),
+      api(`/api/communities/${cid}/insights`).catch(() => null),
     ]);
+    if (state.selectedId !== cid) return;
     state.selectedHistory = histRes.history || [];
     state.selectedListings = listRes.listings || [];
+    state.selectedInsights = insRes;
     renderTrendChart();
+    renderAssetAssessmentCard();
+    syncLeverageInputs(getSelectedItem());
     renderListingsAudit();
     updateAllGliders();
   } catch (err) {
@@ -1171,7 +1232,72 @@ async function refreshOverview(keepSelection = true) {
     applyViewMode(false);
   }
 
+  if (ov.schedule) {
+    lastScheduleFetchAt = Date.now();
+  }
+  if (ov.last_run && ov.last_run.id) {
+    lastKnownSyncRunId = Math.max(lastKnownSyncRunId, Number(ov.last_run.id));
+  }
   updateSyncBanner(ov.sync_state);
+  syncCloseButtonHint(Boolean(ov.desktop_behavior && ov.desktop_behavior.close_to_tray));
+  refreshMarketInsights();
+}
+
+let lastKnownSyncRunId = 0;
+let lastExternalProbeAt = 0;
+let lastScheduleFetchAt = 0;
+let externalProbeInFlight = false;
+
+function localTodayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+async function refreshScheduleStatusLive() {
+  const now = Date.now();
+  if (now - lastScheduleFetchAt < 8000) return;
+  lastScheduleFetchAt = now;
+  try {
+    const sch = await api("/api/schedule");
+    if (state.overview) {
+      state.overview.schedule = sch;
+    }
+    renderSettingsHubSummaries();
+  } catch {
+  }
+}
+
+async function probeBackgroundSync(refreshSchedule = false) {
+  const now = Date.now();
+  if (externalProbeInFlight) return;
+  if (!refreshSchedule && now - lastExternalProbeAt < 8000) return;
+  externalProbeInFlight = true;
+  lastExternalProbeAt = now;
+  try {
+    if (refreshSchedule) {
+      refreshScheduleStatusLive();
+    }
+    if (state.syncPollTimer) return;
+    const st = await api("/api/sync/status");
+    const runId = Number((st && st.latest_run_id) || 0);
+    if (st && st.running) {
+      updateSyncBanner(st);
+      if (state.viewMode === "settings") refreshScheduleStatusLive();
+      return;
+    }
+    const dateRolled = Boolean(state.overview && state.overview.today && state.overview.today !== localTodayStr());
+    if ((runId > 0 && lastKnownSyncRunId > 0 && runId > lastKnownSyncRunId) || dateRolled) {
+      await refreshOverview(true);
+    } else if (runId > lastKnownSyncRunId) {
+      lastKnownSyncRunId = runId;
+    }
+  } catch {
+  } finally {
+    externalProbeInFlight = false;
+  }
 }
 
 function updateSyncBanner(syncState) {
@@ -1180,21 +1306,27 @@ function updateSyncBanner(syncState) {
   banner.classList.toggle("hidden", !running);
   $("btnSyncAll").disabled = running;
   $("btnSyncOne").disabled = running;
+  if (syncState && syncState.latest_run_id) {
+    lastKnownSyncRunId = Math.max(lastKnownSyncRunId, Number(syncState.latest_run_id));
+  }
   if (running) {
     $("syncBannerText").textContent = syncState.phase || syncState.message || "正在分平台串行采集公开房源数据…";
     renderSyncPlatformProgress(syncState);
-    startSyncPolling();
+    startSyncPolling(Number(syncState.saved_count || 0));
   } else if (syncState) {
     renderSyncPlatformProgress(syncState);
   }
 }
 
-function startSyncPolling() {
+function startSyncPolling(initialSaved = 0) {
   if (state.syncPollTimer) return;
-  let lastSavedCount = 0;
+  let lastSavedCount = Number(initialSaved || 0);
   state.syncPollTimer = setInterval(async () => {
     try {
       const st = await api("/api/sync/status");
+      if (st && st.latest_run_id) {
+        lastKnownSyncRunId = Math.max(lastKnownSyncRunId, Number(st.latest_run_id));
+      }
       if (!st.running) {
         clearInterval(state.syncPollTimer);
         state.syncPollTimer = null;
@@ -1640,10 +1772,62 @@ function renderSettingsHubSummaries() {
   const ov = state.overview;
   if ($("setSchSummary") && ov && ov.schedule) {
     const sch = ov.schedule;
-    $("setSchSummary").textContent =
-      sch.installed && sch.state !== "Disabled"
-        ? `每日 ${sch.schedule_time || "09:30"} 无感自动采集已启用（上次：${sch.last_run_time || "—"}）`
-        : "尚未安装 Windows 每日定时计划任务（点击一键启用）";
+    if (sch.installed && sch.state === "Running") {
+      $("setSchSummary").textContent =
+        `每日 ${sch.schedule_time || "09:30"} 无感自动采集运行中（本次启动：${sch.last_run_time || "刚刚"}）`;
+    } else if (sch.installed && sch.state !== "Disabled") {
+      $("setSchSummary").textContent =
+        `每日 ${sch.schedule_time || "09:30"} 无感自动采集已启用（上次：${sch.last_run_time || "—"}）`;
+    } else {
+      $("setSchSummary").textContent = "尚未安装 Windows 每日定时计划任务（点击一键启用）";
+    }
+  }
+  const closeToTray = Boolean(ov && ov.desktop_behavior && ov.desktop_behavior.close_to_tray);
+  const chk = $("chkCloseToTray");
+  if (chk) chk.checked = closeToTray;
+  const hideBtn = $("btnHideToTrayNow");
+  if (hideBtn) hideBtn.classList.toggle("hidden", !(isTauriApp() && closeToTray));
+  const trayDesc = $("setTraySummary");
+  if (trayDesc) {
+    if (!isTauriApp()) {
+      trayDesc.textContent = closeToTray
+        ? "已设为关闭时缩入系统托盘（桌面客户端模式生效，浏览器预览下仅保存偏好）"
+        : "开启后在桌面客户端关闭窗口将缩入系统托盘后台运行，不在桌面与任务栏显示（当前为浏览器预览模式）";
+    } else if (closeToTray) {
+      trayDesc.textContent =
+        "已开启：点击关闭按钮将隐藏窗口并从任务栏移除，仅保留系统托盘图标；点击托盘恢复，右键托盘可完全退出";
+    } else {
+      trayDesc.textContent =
+        "开启后点击关闭按钮将缩入系统托盘后台运行，不在桌面与任务栏显示；点击托盘图标恢复窗口，右键托盘可完全退出";
+    }
+  }
+  syncCloseButtonHint(closeToTray);
+}
+
+async function handleToggleCloseToTray(ev) {
+  const chk = ev.currentTarget;
+  const nextVal = Boolean(chk.checked);
+  chk.disabled = true;
+  try {
+    const res = await api("/api/desktop/behavior", {
+      method: "POST",
+      body: JSON.stringify({ close_to_tray: nextVal }),
+    });
+    const enabled = Boolean(res && res.close_to_tray);
+    if (state.overview) {
+      state.overview.desktop_behavior = { close_to_tray: enabled };
+    }
+    renderSettingsHubSummaries();
+    showToast(
+      enabled
+        ? "已开启系统托盘模式：关闭窗口后将缩入系统托盘，不在桌面与任务栏显示"
+        : "已关闭系统托盘模式：点击关闭按钮将直接退出应用"
+    );
+  } catch (err) {
+    chk.checked = !nextVal;
+    showToast(`保存系统托盘设置失败：${err.message}`);
+  } finally {
+    chk.disabled = false;
   }
 }
 
@@ -1780,6 +1964,8 @@ function renderSettingsView() {
   syncSettingsAppearanceUI();
   renderSettingsHubSummaries();
   renderAppUpdateCard();
+  renderAlertSettingsForm();
+  probeBackgroundSync(true);
 }
 
 function stopUpdatePolling() {
@@ -1959,6 +2145,13 @@ function bindEvents() {
       btn.addEventListener("click", () => {
         applyDetailSubTab(btn.dataset.dtab);
       });
+    });
+  }
+
+  if ($("lbConfFilter")) {
+    $("lbConfFilter").addEventListener("change", (ev) => {
+      state.lbConfFilter = ev.target.value || "all";
+      renderOverviewPanorama();
     });
   }
 
@@ -2248,6 +2441,18 @@ function bindEvents() {
     loadCityDatalist,
   });
 
+  bindInsightsEvents({
+    onSelectCommunity: selectCommunity,
+    onOpenSettings: () => {
+      switchWorkspaceView("settings", true);
+      requestAnimationFrame(() => {
+        const el = $("settingsAlertsSection");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    },
+    onRefreshOverview: refreshOverview,
+  });
+
   bindThemeEvents({ onThemeChange: syncSettingsAppearanceUI });
 
   const openSettingsToggle = () => {
@@ -2300,6 +2505,12 @@ function bindEvents() {
   }
   if ($("btnSettingsOpenSchedule")) $("btnSettingsOpenSchedule").addEventListener("click", openScheduleModal);
   if ($("btnSettingsOpenDesktop")) $("btnSettingsOpenDesktop").addEventListener("click", openDesktopModal);
+  if ($("chkCloseToTray")) $("chkCloseToTray").addEventListener("change", handleToggleCloseToTray);
+  if ($("btnHideToTrayNow")) {
+    $("btnHideToTrayNow").addEventListener("click", () => {
+      hideWindowToTray().catch((err) => showToast(`缩入系统托盘失败：${err.message || err}`));
+    });
+  }
 
   $("btnInstallStartMenu").addEventListener("click", () =>
     mutateDesktopShortcut(
@@ -2502,6 +2713,19 @@ async function init() {
   initTheme({ onThemeChange: syncSettingsAppearanceUI });
   initDesktopTitlebar();
   bindEvents();
+  window.addEventListener("focus", () => {
+    probeBackgroundSync(state.viewMode === "settings");
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      probeBackgroundSync(state.viewMode === "settings");
+    }
+  });
+  setInterval(() => {
+    if (!document.hidden && !state.syncPollTimer) {
+      probeBackgroundSync(false);
+    }
+  }, 30000);
   refreshAppUpdateStatus(true);
   setTimeout(() => {
     handleCheckAppUpdate(true);

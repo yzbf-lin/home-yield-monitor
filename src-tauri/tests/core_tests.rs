@@ -1424,3 +1424,179 @@ fn test_recover_interrupted_sync_runs_and_logging() {
     assert!(log_txt.contains("Recovered 1 interrupted sync run(s)"));
     assert!(log_txt.contains(&format!("#{id_desk}")));
 }
+
+#[test]
+fn test_three_phase_insights_briefing_webhook_and_room_cohorts() {
+    use chrono::Local;
+    use home_viewer_lib::models::BenchmarkInfo;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use tiny_http::{Response, Server};
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("insights_e2e.db");
+    let paths = AppPaths {
+        root_dir: dir.path().to_path_buf(),
+        data_dir: dir.path().to_path_buf(),
+        db_path: db_path.clone(),
+        log_dir: dir.path().join("logs"),
+        frontend_dir: dir.path().join("frontend"),
+        exe_path: dir.path().join("home-viewer.exe"),
+    };
+    let db = Database::open(&db_path).unwrap();
+    let mut comm = make_comm();
+    comm.display_name = "中海寰宇天下 · 住宅".into();
+    comm.property_segment = "residential".into();
+    comm.min_area = None;
+    comm.max_area = None;
+    comm.room_counts = vec![];
+    let created = db.create_community(comm).unwrap();
+    let cid = created.id.unwrap();
+
+    let today = Local::now().date_naive();
+    let d1 = (today - chrono::Duration::days(5)).format("%Y-%m-%d").to_string();
+    let d2 = today.format("%Y-%m-%d").to_string();
+
+    let bm = BenchmarkInfo {
+        build_year: "2020年".into(),
+        property_type: "普通住宅".into(),
+        property_rights: "70年".into(),
+        total_households: "1600户".into(),
+        property_fee: "2.8元/㎡·月".into(),
+        benchmark_price_sqm: Some(13800.0),
+        ..Default::default()
+    };
+
+    let lj = home_viewer_lib::models::LianjiaSupplyInfo {
+        sale_count: Some(36),
+        rent_count: Some(24),
+        deal_count: Some(12),
+        ..Default::default()
+    };
+
+    let mut s1_sales = vec![
+        make_sale("x1", "中海寰宇天下", "精装三房", 100.0, 155.0, 15500.0, "3室2厅"),
+        make_sale("x2", "中海寰宇天下", "刚需两房", 80.0, 120.0, 15000.0, "2室1厅"),
+        make_sale("x3", "中海寰宇天下", "一房地铁口", 50.0, 74.0, 14800.0, "1室1厅"),
+        make_sale("x4", "中海寰宇天下", "南向三房", 105.0, 160.0, 15238.0, "3室2厅"),
+        make_sale("x5", "中海寰宇天下", "高楼层两房", 82.0, 125.0, 15244.0, "2室2厅"),
+    ];
+    for r in &mut s1_sales {
+        r.source = "xingfuli_esf".into();
+    }
+    let mut s1_rents = vec![
+        make_rent("r1", "中海寰宇天下", "精装三房", 100.0, 4800.0, "3室2厅"),
+        make_rent("r2", "中海寰宇天下", "刚需两房", 80.0, 4000.0, "2室1厅"),
+        make_rent("r3", "中海寰宇天下", "一房整租", 50.0, 2700.0, "1室1厅"),
+        make_rent("r4", "中海寰宇天下", "南向三房", 105.0, 5100.0, "3室2厅"),
+        make_rent("r5", "中海寰宇天下", "高楼层两房", 82.0, 4100.0, "2室2厅"),
+    ];
+    for r in &mut s1_rents {
+        r.source = "xingfuli_zu".into();
+    }
+    let (snap1, list1) = compute_daily_snapshot(
+        &created,
+        &d1,
+        &format!("{d1}T09:00:00"),
+        s1_sales,
+        s1_rents.clone(),
+        SnapshotContext {
+            benchmark: Some(&bm),
+            lianjia_benchmark: Some(&lj),
+            extra_meta: None,
+        },
+    );
+    db.save_snapshot(snap1, &list1).unwrap();
+
+    let mut s2_sales = vec![
+        make_sale("x1", "中海寰宇天下", "精装三房急售", 100.0, 128.0, 12800.0, "3室2厅"),
+        make_sale("x2", "中海寰宇天下", "刚需两房", 80.0, 120.0, 15000.0, "2室1厅"),
+        make_sale("x3", "中海寰宇天下", "一房地铁口", 50.0, 74.0, 14800.0, "1室1厅"),
+        make_sale("x4", "中海寰宇天下", "南向三房", 105.0, 165.0, 15714.0, "3室2厅"),
+        make_sale("x6", "中海寰宇天下", "新上两房", 84.0, 126.0, 15000.0, "2室2厅"),
+    ];
+    for r in &mut s2_sales {
+        r.source = "xingfuli_esf".into();
+    }
+    let (snap2, list2) = compute_daily_snapshot(
+        &created,
+        &d2,
+        &format!("{d2}T09:00:00"),
+        s2_sales,
+        s1_rents,
+        SnapshotContext {
+            benchmark: Some(&bm),
+            lianjia_benchmark: Some(&lj),
+            extra_meta: None,
+        },
+    );
+    db.save_snapshot(snap2, &list2).unwrap();
+
+    let svc = HomeViewerService::from_db(db, paths.clone());
+    let ov = svc.get_overview(30).unwrap();
+    let ins_sum = &ov["items"][0]["insights_summary"];
+    assert!(ins_sum["total_score"].as_f64().unwrap() >= 75.0);
+    assert_eq!(ins_sum["sample_confidence"], "high");
+    assert_eq!(ins_sum["price_cut_count"], 1);
+    assert!(ins_sum["bargain_count"].as_u64().unwrap() >= 1);
+    assert_eq!(ins_sum["months_of_inventory"], 9.0);
+
+    let comm_ins = svc.get_community_insights(cid).unwrap();
+    assert_eq!(comm_ins["dynamics"]["new_sale_count"], 1);
+    assert_eq!(comm_ins["dynamics"]["removed_sale_count"], 1);
+    assert_eq!(comm_ins["dynamics"]["price_hike_count"], 1);
+    assert_eq!(comm_ins["dynamics"]["price_cuts"][0]["days_on_market"], 6);
+    assert_eq!(comm_ins["room_breakdown"].as_array().unwrap().len(), 3);
+    assert!(comm_ins["leverage"]["target_buy_unit_for_yield"].as_f64().unwrap() > 0.0);
+
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let addr = server.server_addr().to_ip().unwrap();
+    let received: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let recv_clone = Arc::clone(&received);
+    let handle = thread::spawn(move || {
+        if let Ok(mut req) = server.recv() {
+            let mut buf = String::new();
+            let _ = req.as_reader().read_to_string(&mut buf);
+            *recv_clone.lock().unwrap() = Some(buf);
+            let _ = req.respond(Response::from_string("{\"ok\":true}"));
+        }
+    });
+
+    svc.update_alert_config(&serde_json::json!({
+        "enabled": true,
+        "desktop_notify": false,
+        "min_net_yield_pct": 3.5,
+        "min_price_drop_pct": 5.0,
+        "min_bargain_discount_pct": 10.0,
+        "webhook_url": format!("http://{addr}/hook")
+    }))
+    .unwrap();
+    svc.update_leverage_params(&serde_json::json!({
+        "down_payment_pct": 25.0,
+        "mortgage_rate_pct": 2.95,
+        "loan_years": 25,
+        "target_net_yield_pct": 3.8
+    }))
+    .unwrap();
+
+    let (briefing, delivery) = svc
+        .evaluate_and_record_briefing("scheduled", true, false)
+        .unwrap();
+    handle.join().unwrap();
+
+    assert!(briefing.alert_count >= 2);
+    assert_eq!(delivery["ok"], true);
+    assert!(delivery["webhook"].as_str().unwrap().starts_with("ok:"));
+    let hook_body = received.lock().unwrap().clone().expect("webhook should receive POST");
+    assert!(hook_body.contains("中海寰宇天下"));
+
+    let persisted = svc.db.list_market_briefings(5).unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert!(persisted[0]["alert_count"].as_i64().unwrap() >= 2);
+
+    let reloaded = HomeViewerService::from_db(Database::open(&db_path).unwrap(), paths);
+    assert_eq!(reloaded.load_alert_config().min_net_yield_pct, 3.5);
+    assert_eq!(reloaded.load_leverage_params().down_payment_pct, 25.0);
+    let market = reloaded.get_market_insights().unwrap();
+    assert_eq!(market["top_assets"].as_array().unwrap().len(), 1);
+}

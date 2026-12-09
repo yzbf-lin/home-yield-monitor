@@ -15,6 +15,121 @@ use std::sync::{Arc, LazyLock, Mutex};
 const XFL_CHANNEL_SALE: i64 = 94349530167;
 const XFL_CHANNEL_RENT: i64 = 94349530177;
 const MAX_SPLIT_NEIGHBORHOODS: usize = 2;
+const MAX_SALE_PAGES_PER_NID: usize = 6;
+const MAX_RENT_PAGES_PER_NID: usize = 10;
+
+struct XingfuliPageSpec<'a> {
+    meta_source: &'a str,
+    house_type: i64,
+    channel_id: i64,
+    rental_type: Option<i64>,
+    page_size: usize,
+    max_pages: usize,
+}
+
+fn build_xingfuli_search_url(
+    spec: &XingfuliPageSpec<'_>,
+    city_id: i64,
+    nid: &str,
+    offset: usize,
+    search_id: Option<&str>,
+) -> String {
+    let mut url = format!(
+        "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type={}&channel_id={}&neighborhood_id={nid}",
+        spec.house_type, spec.channel_id
+    );
+    if let Some(rt) = spec.rental_type {
+        url.push_str(&format!("&rental_type={rt}"));
+    }
+    url.push_str(&format!("&offset={offset}&count={}", spec.page_size));
+    if let Some(sid) = search_id.map(str::trim).filter(|s| !s.is_empty()) {
+        url.push_str("&search_id=");
+        url.push_str(&percent_encode_utf8(sid));
+    }
+    url
+}
+
+fn extract_search_cursor(
+    payload: &Value,
+    current_offset: usize,
+    page_size: usize,
+) -> (Option<String>, usize) {
+    let data = payload.get("data").unwrap_or(&Value::Null);
+    let sid = data.get("search_id").and_then(|v| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    });
+    let next_offset = data
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .filter(|&v| v > current_offset)
+        .unwrap_or(current_offset + page_size);
+    (sid, next_offset)
+}
+
+#[derive(Default)]
+struct PaginatedAccum {
+    seen: HashSet<String>,
+    dedup: Vec<ListingRecord>,
+    pages_fetched: usize,
+    total_reported: i64,
+}
+
+fn collect_neighborhood_pages(
+    spec: &XingfuliPageSpec<'_>,
+    city_id: i64,
+    nid: &str,
+    comm_name: &str,
+    acc: &mut PaginatedAccum,
+    mut fetch_url: impl FnMut(&str) -> Result<String, HttpError>,
+    parse_page: &impl Fn(&Value, &str) -> (Vec<ListingRecord>, i64, bool),
+) -> Result<(), HttpError> {
+    let mut offset = 0usize;
+    let mut search_id: Option<String> = None;
+
+    for page in 0..spec.max_pages {
+        let url = build_xingfuli_search_url(spec, city_id, nid, offset, search_id.as_deref());
+        match fetch_url(&url) {
+            Ok(body) => {
+                acc.pages_fetched += 1;
+                let Ok(payload) = serde_json::from_str::<Value>(&body) else {
+                    break;
+                };
+                let (items, tot, has_more) = parse_page(&payload, comm_name);
+                let (resp_sid, next_offset) = extract_search_cursor(&payload, offset, spec.page_size);
+                if search_id.is_none() {
+                    search_id = resp_sid;
+                }
+                if page == 0 {
+                    acc.total_reported += tot;
+                }
+                let mut added = 0usize;
+                for rec in items {
+                    if acc.seen.insert(rec.source_listing_id.clone()) {
+                        acc.dedup.push(rec);
+                        added += 1;
+                    }
+                }
+                if added == 0 || !has_more {
+                    break;
+                }
+                offset = next_offset;
+            }
+            Err(HttpError::Blocked(msg)) => {
+                return Err(HttpError::Blocked(msg));
+            }
+            Err(e) => {
+                if acc.pages_fetched == 0 {
+                    return Err(e);
+                }
+                break;
+            }
+        }
+    }
+    Ok(())
+}
 
 type NeighborhoodSuggestion = (String, String, String, String, String);
 
@@ -381,11 +496,26 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
     }
 
     let mut mom_pct: Option<f64> = None;
+    let mut deal_count_90d: Option<i64> = None;
+    let mut deal_avg_price_sqm: Option<f64> = None;
     if let Some(arr) = nd.get("core_info").and_then(|v| v.as_array()) {
         for it in arr {
-            if it.get("id").and_then(|v| v.as_str()) == Some("avg_month_up") {
+            let id_str = it.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if id_str == "avg_month_up" {
                 if let Some(v) = it.get("val").and_then(|x| x.as_f64()) {
                     mom_pct = Some(round_digits(v, 2));
+                }
+            } else if id_str.contains("deal") && id_str.contains("count") {
+                if let Some(v) = it.get("val").and_then(|x| x.as_i64()) {
+                    if v > 0 {
+                        deal_count_90d = Some(v);
+                    }
+                }
+            } else if id_str.contains("deal") && id_str.contains("price") {
+                if let Some(v) = it.get("val").and_then(|x| x.as_f64()) {
+                    if v > 500.0 {
+                        deal_avg_price_sqm = Some(round_digits(v, 0));
+                    }
                 }
             }
         }
@@ -450,6 +580,14 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         .map(|s| if s.ends_with('户') { s.clone() } else { format!("{s}户") })
         .unwrap_or_default();
 
+    let property_rights = base_map
+        .get("产权年限")
+        .or_else(|| base_map.get("产权性质"))
+        .or_else(|| base_map.get("房屋产权"))
+        .cloned()
+        .unwrap_or_default();
+    let plot_ratio = base_map.get("容积率").cloned().unwrap_or_default();
+
     Some(BenchmarkInfo {
         community_name: comm_name,
         district: ni
@@ -471,9 +609,13 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         property_type: base_map.get("物业类型").cloned().unwrap_or_default(),
         total_households,
         property_fee: base_map.get("物业费").cloned().unwrap_or_default(),
+        property_rights,
+        plot_ratio,
         benchmark_price_sqm: price_num,
         benchmark_mom_pct: mom_pct,
         bizcircle_price_sqm,
+        deal_count_90d,
+        deal_avg_price_sqm,
         source_url: url.to_string(),
         source: "xingfuli".to_string(),
         ..Default::default()
@@ -637,9 +779,7 @@ impl XingfuliCollector {
         &self,
         city_code: &str,
         search_keyword: &str,
-        meta_source: &str,
-        page_size: usize,
-        make_url: impl Fn(i64, &str, usize) -> String,
+        spec: XingfuliPageSpec<'_>,
         parse_page: impl Fn(&Value, &str) -> (Vec<ListingRecord>, i64, bool),
     ) -> Result<(Vec<ListingRecord>, Value), HttpError> {
         if self.is_blocked() {
@@ -653,59 +793,34 @@ impl XingfuliCollector {
             return Ok((Vec::new(), json!({"source": "m.xflapp.com/search", "city_id": city_id, "matched_nids": 0})));
         }
 
-        let mut seen = HashSet::new();
-        let mut dedup = Vec::new();
-        let mut pages_fetched = 0usize;
-        let mut total_reported = 0i64;
+        let mut acc = PaginatedAccum::default();
 
         for (nid, comm_name, _, _, _) in nids.iter().take(MAX_SPLIT_NEIGHBORHOODS) {
-            for page in 0..2 {
-                let offset = page * page_size;
-                let url = make_url(city_id, nid, offset);
-                match self.http.get(&url, true) {
-                    Ok(resp) => {
-                        pages_fetched += 1;
-                        let Ok(payload) = serde_json::from_str::<Value>(&resp.text) else {
-                            break;
-                        };
-                        let (items, tot, has_more) = parse_page(&payload, comm_name);
-                        if page == 0 {
-                            total_reported += tot;
-                        }
-                        let mut added = 0usize;
-                        for rec in items {
-                            if seen.insert(rec.source_listing_id.clone()) {
-                                dedup.push(rec);
-                                added += 1;
-                            }
-                        }
-                        if added == 0 || !has_more {
-                            break;
-                        }
-                    }
-                    Err(HttpError::Blocked(msg)) => {
-                        self.blocked.store(true, Ordering::Relaxed);
-                        return Err(HttpError::Blocked(msg));
-                    }
-                    Err(e) => {
-                        if pages_fetched == 0 {
-                            return Err(e);
-                        }
-                        break;
-                    }
-                }
+            let res = collect_neighborhood_pages(
+                &spec,
+                city_id,
+                nid,
+                comm_name,
+                &mut acc,
+                |url| self.http.get(url, true).map(|resp| resp.text),
+                &parse_page,
+            );
+            if let Err(HttpError::Blocked(msg)) = res {
+                self.blocked.store(true, Ordering::Relaxed);
+                return Err(HttpError::Blocked(msg));
             }
+            res?;
         }
 
         let meta = json!({
-            "source": meta_source,
+            "source": spec.meta_source,
             "city_id": city_id,
             "matched_nids": nids.len().min(MAX_SPLIT_NEIGHBORHOODS),
-            "pages_fetched": pages_fetched,
-            "reported_total": total_reported,
-            "unique_fetched": dedup.len(),
+            "pages_fetched": acc.pages_fetched,
+            "reported_total": acc.total_reported,
+            "unique_fetched": acc.dedup.len(),
         });
-        Ok((dedup, meta))
+        Ok((acc.dedup, meta))
     }
 
     pub(crate) fn fetch_sale_listings(
@@ -716,12 +831,13 @@ impl XingfuliCollector {
         self.fetch_paginated_listings(
             city_code,
             search_keyword,
-            "m.xflapp.com/api/search(sale)",
-            30,
-            |city_id, nid, offset| {
-                format!(
-                    "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type=2&channel_id={XFL_CHANNEL_SALE}&neighborhood_id={nid}&offset={offset}&count=30"
-                )
+            XingfuliPageSpec {
+                meta_source: "m.xflapp.com/api/search(sale)",
+                house_type: 2,
+                channel_id: XFL_CHANNEL_SALE,
+                rental_type: None,
+                page_size: 30,
+                max_pages: MAX_SALE_PAGES_PER_NID,
             },
             parse_xingfuli_sale_json,
         )
@@ -735,12 +851,13 @@ impl XingfuliCollector {
         self.fetch_paginated_listings(
             city_code,
             search_keyword,
-            "m.xflapp.com/api/search(rent)",
-            20,
-            |city_id, nid, offset| {
-                format!(
-                    "https://m.xflapp.com/f100/api/search?city_id={city_id}&house_type=3&channel_id={XFL_CHANNEL_RENT}&neighborhood_id={nid}&rental_type=1&offset={offset}&count=20"
-                )
+            XingfuliPageSpec {
+                meta_source: "m.xflapp.com/api/search(rent)",
+                house_type: 3,
+                channel_id: XFL_CHANNEL_RENT,
+                rental_type: Some(1),
+                page_size: 20,
+                max_pages: MAX_RENT_PAGES_PER_NID,
             },
             |payload, comm_name| parse_xingfuli_rent_json(payload, city_code, comm_name),
         )
@@ -811,5 +928,92 @@ impl XingfuliCollector {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pagination_forwards_search_id_and_advances_across_all_pages() {
+        let spec = XingfuliPageSpec {
+            meta_source: "m.xflapp.com/api/search(rent)",
+            house_type: 3,
+            channel_id: XFL_CHANNEL_RENT,
+            rental_type: Some(1),
+            page_size: 20,
+            max_pages: MAX_RENT_PAGES_PER_NID,
+        };
+        let mut acc = PaginatedAccum::default();
+        let mut requested_urls = Vec::new();
+        let expected_sid = "20261208180814670E499B812FAC9C63AF";
+
+        let mk_item = |id: usize| {
+            json!({
+                "id": format!("{id}"),
+                "title": format!("整租·中海寰宇天下SOHO 2室1厅 #{id}"),
+                "rent_price": 2200 + (id % 5) * 100,
+                "rent_price_unit": "元/月",
+                "rental_type": 1,
+                "display_subtitle_list": ["43㎡", "2室1厅", "南"]
+            })
+        };
+
+        let parse = |payload: &Value, comm: &str| parse_xingfuli_rent_json(payload, "fz", comm);
+        collect_neighborhood_pages(
+            &spec,
+            5920,
+            "7675936885700575258",
+            "中海寰宇天下SOHO",
+            &mut acc,
+            |url| {
+                requested_urls.push(url.to_string());
+                let parsed = url::Url::parse(url).unwrap();
+                let params: HashMap<String, String> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let req_off: usize = params.get("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let has_valid_sid = params.get("search_id").map(String::as_str) == Some(expected_sid);
+                // Replicate Xingfuli's real behavior: without search_id, page > 0 replays page 0.
+                let eff_off = if req_off > 0 && has_valid_sid { req_off } else { 0 };
+                let (items, ret_off, has_more) = match eff_off {
+                    0 => ((1..=20).map(mk_item).collect::<Vec<_>>(), 20, true),
+                    20 => ((20..=39).map(mk_item).collect::<Vec<_>>(), 40, true), // 1 overlap at boundary
+                    40 => ((40..=59).map(mk_item).collect::<Vec<_>>(), 60, true),
+                    60 => ((60..=64).map(mk_item).collect::<Vec<_>>(), 65, false),
+                    _ => (Vec::new(), eff_off, false),
+                };
+                Ok(json!({
+                    "data": {
+                        "total": 64,
+                        "offset": ret_off,
+                        "has_more": has_more,
+                        "search_id": expected_sid,
+                        "items": items
+                    }
+                })
+                .to_string())
+            },
+            &parse,
+        )
+        .unwrap();
+
+        assert_eq!(acc.pages_fetched, 4);
+        assert_eq!(acc.total_reported, 64);
+        assert_eq!(acc.dedup.len(), 64);
+        assert!(!requested_urls[0].contains("search_id="));
+        assert!(requested_urls[1].contains(&format!("search_id={expected_sid}")));
+        assert!(requested_urls[1].contains("offset=20"));
+        assert!(requested_urls[3].contains("offset=60"));
+    }
+
+    #[test]
+    fn extract_search_cursor_guards_non_advancing_offset() {
+        let payload = json!({"data": {"search_id": 998877, "offset": 20}});
+        let (sid, next) = extract_search_cursor(&payload, 20, 20);
+        assert_eq!(sid.as_deref(), Some("998877"));
+        assert_eq!(next, 40);
     }
 }

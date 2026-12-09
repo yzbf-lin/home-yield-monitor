@@ -7,6 +7,7 @@ use crate::service::{
 use crate::update::UpdateManager;
 use anyhow::Result;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub(crate) enum OpError {
@@ -47,6 +48,8 @@ pub(crate) struct AppRuntime {
     pub(crate) coordinator: Arc<SyncCoordinator>,
     pub(crate) updater: Arc<UpdateManager>,
     pub(crate) paths: AppPaths,
+    pub(crate) close_to_tray: Arc<AtomicBool>,
+    pub(crate) allow_exit: Arc<AtomicBool>,
 }
 
 impl AppRuntime {
@@ -64,6 +67,7 @@ impl AppRuntime {
             }
         }
         let paths = service.paths.clone();
+        let initial_close_to_tray = service.load_desktop_behavior().close_to_tray;
         let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
         let updater = UpdateManager::new(paths.clone());
         Ok(Self {
@@ -71,6 +75,8 @@ impl AppRuntime {
             coordinator,
             updater,
             paths,
+            close_to_tray: Arc::new(AtomicBool::new(initial_close_to_tray)),
+            allow_exit: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -104,8 +110,25 @@ impl AppRuntime {
         if let Some(obj) = data.as_object_mut() {
             obj.insert("sync_state".into(), json!(self.coordinator.status()));
             obj.insert("schedule".into(), get_windows_task_status(&self.paths));
+            obj.insert("desktop_behavior".into(), self.desktop_behavior_payload());
         }
         Ok(data)
+    }
+
+    pub(crate) fn desktop_behavior_payload(&self) -> Value {
+        json!({
+            "close_to_tray": self.close_to_tray.load(Ordering::Relaxed),
+        })
+    }
+
+    pub(crate) fn update_desktop_behavior_payload(&self, payload: &Value) -> Result<Value, String> {
+        let cfg = self
+            .service
+            .update_desktop_behavior(payload)
+            .map_err(|e| e.to_string())?;
+        self.close_to_tray
+            .store(cfg.close_to_tray, Ordering::Relaxed);
+        Ok(json!(cfg))
     }
 
     pub(crate) fn community_history_payload(
@@ -272,6 +295,61 @@ impl AppRuntime {
         keyword: &str,
     ) -> Value {
         self.service.verify_beike_access(target, city, keyword)
+    }
+
+    pub(crate) fn market_insights_payload(&self) -> Result<Value, String> {
+        self.service
+            .get_market_insights()
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn community_insights_payload(&self, community_id: i64) -> Result<Value, OpError> {
+        self.service
+            .get_community_insights(community_id)
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg == "小区不存在" {
+                    OpError::NotFound(msg)
+                } else {
+                    OpError::Internal(msg)
+                }
+            })
+    }
+
+    pub(crate) fn alert_config_payload(&self) -> Value {
+        json!({
+            "alert_config": self.service.load_alert_config(),
+            "leverage_defaults": self.service.load_leverage_params(),
+        })
+    }
+
+    pub(crate) fn update_alert_config_payload(&self, payload: &Value) -> Result<Value, String> {
+        let alert_config = self
+            .service
+            .update_alert_config(payload)
+            .map_err(|e| e.to_string())?;
+        let leverage_defaults = if let Some(lev) = payload.get("leverage_defaults") {
+            self.service
+                .update_leverage_params(lev)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.service.load_leverage_params()
+        };
+        Ok(json!({
+            "alert_config": alert_config,
+            "leverage_defaults": leverage_defaults,
+        }))
+    }
+
+    pub(crate) fn test_alert_delivery_payload(&self) -> Result<Value, String> {
+        let (briefing, delivery) = self
+            .service
+            .evaluate_and_record_briefing("manual_test", true, true)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
+            "briefing": briefing,
+            "delivery": delivery,
+        }))
     }
 
     pub(crate) fn install_update_and_schedule_exit<F>(&self, on_exit: F) -> Result<Value, String>

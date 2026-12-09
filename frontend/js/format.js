@@ -1,4 +1,4 @@
-export const APP_VERSION_FALLBACK = "0.2.2";
+export const APP_VERSION_FALLBACK = "0.3.0";
 
 export const THEME_PALETTES = [
   {
@@ -168,8 +168,11 @@ const SCOPE_COLORS = {
 };
 
 export function fmt(val, digits = 1, suffix = "") {
-  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
-  const num = Number(val);
+  if (val === null || val === undefined || val === "") return "—";
+  const raw = Number(val);
+  if (!Number.isFinite(raw)) return "—";
+  const threshold = 0.5 * Math.pow(10, -digits);
+  const num = Math.abs(raw) < threshold ? 0 : raw;
   return (
     num.toLocaleString("zh-CN", {
       minimumFractionDigits: digits,
@@ -299,10 +302,13 @@ export function renderSnapshotSourceBadges(snap, compact = false) {
 
 export function normalizeListingUrl(raw) {
   if (!raw) return "";
-  return String(raw).replace(
-    /^https:\/\/m\.xflapp\.com\/([a-z0-9-]+)\/ershoufang\/([^/?#]+?)(?:\.html)?$/i,
-    "https://m.xflapp.com/ershoufang/$1-$2.html"
-  );
+  const normalized = String(raw)
+    .trim()
+    .replace(
+      /^https:\/\/m\.xflapp\.com\/([a-z0-9-]+)\/ershoufang\/([^/?#]+?)(?:\.html)?$/i,
+      "https://m.xflapp.com/ershoufang/$1-$2.html"
+    );
+  return /^https?:\/\//i.test(normalized) ? normalized : "";
 }
 
 export function computeNetYieldPreview(saleUnit, rentUnit, disc, vac, hold, tx) {
@@ -319,10 +325,98 @@ export function computeNetYieldPreview(saleUnit, rentUnit, disc, vac, hold, tx) 
   return { effSale, effRent, netYield, netPayback };
 }
 
+export function computeLeveragePreview(
+  saleUnit,
+  rentUnit,
+  areaSqm,
+  { disc = 5, vac = 0.5, hold = 12, tx = 3 } = {},
+  { downPaymentPct = 20, mortgageRatePct = 3.05, loanYears = 30, targetNetYieldPct = 3.5 } = {}
+) {
+  if (!Number.isFinite(saleUnit) || saleUnit <= 0 || !Number.isFinite(rentUnit) || rentUnit <= 0) return null;
+  const numOr = (val, fb) => {
+    if (val === null || val === undefined || val === "") return fb;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fb;
+  };
+  const area = Math.max(10, Math.min(1000, numOr(areaSqm, 85)));
+  const d = Math.max(0, Math.min(50, numOr(disc, 0)));
+  const v = Math.max(0, Math.min(11.5, numOr(vac, 0)));
+  const h = Math.max(0, numOr(hold, 0));
+  const t = Math.max(0, Math.min(50, numOr(tx, 0)));
+  const dp = Math.max(10, Math.min(100, numOr(downPaymentPct, 20)));
+  const rate = Math.max(0, Math.min(20, numOr(mortgageRatePct, 0)));
+  const years = Math.max(1, Math.min(40, Math.round(numOr(loanYears, 30))));
+  const targetY = Math.max(0.5, Math.min(20, numOr(targetNetYieldPct, 3.5)));
+
+  const dealUnit = saleUnit * (1 - d / 100);
+  const effRentAnnual = Math.max(0, rentUnit * (12 - v) - h);
+  const dealTotal = dealUnit * area;
+  const txYuan = dealTotal * (t / 100);
+  const effTotalWan = (dealTotal + txYuan) / 10000;
+  const loanYuan = dealTotal * (1 - dp / 100);
+  const cashInvestedYuan = dealTotal * (dp / 100) + txYuan;
+
+  const months = years * 12;
+  const r = rate / 100 / 12;
+  const pmtFactor = r <= 1e-9 ? 1 / months : (r * Math.pow(1 + r, months)) / (Math.pow(1 + r, months) - 1);
+  const monthlyMortgage = loanYuan * pmtFactor;
+  const monthlyNetRent = (effRentAnnual * area) / 12;
+  const monthlyNetCashflow = monthlyNetRent - monthlyMortgage;
+  const dscr = monthlyMortgage > 0 ? monthlyNetRent / monthlyMortgage : null;
+  const cashOnCashPct = cashInvestedYuan > 0 ? ((monthlyNetCashflow * 12) / cashInvestedYuan) * 100 : null;
+
+  const factorEff = (1 - d / 100) * (1 + t / 100);
+  const targetBuyUnit = effRentAnnual > 0 && factorEff > 0 ? effRentAnnual / (targetY / 100) / factorEff : null;
+  const targetBuyTotalWan = targetBuyUnit != null ? (targetBuyUnit * area) / 10000 : null;
+  const gapToTargetPct = targetBuyUnit != null ? ((saleUnit - targetBuyUnit) / saleUnit) * 100 : null;
+
+  const loanRatio = (1 - d / 100) * (1 - dp / 100);
+  const breakevenUnit =
+    effRentAnnual > 0 && loanRatio > 1e-6 && pmtFactor > 0
+      ? effRentAnnual / 12 / (loanRatio * pmtFactor)
+      : null;
+  const breakevenTotalWan = breakevenUnit != null ? (breakevenUnit * area) / 10000 : null;
+
+  return {
+    area,
+    effTotalWan,
+    cashInvestedWan: cashInvestedYuan / 10000,
+    loanAmountWan: loanYuan / 10000,
+    monthlyMortgage,
+    monthlyNetRent,
+    monthlyNetCashflow,
+    dscr,
+    cashOnCashPct,
+    targetBuyUnit,
+    targetBuyTotalWan,
+    gapToTargetPct,
+    breakevenUnit,
+    breakevenTotalWan,
+  };
+}
+
+export function listingTrackingKey(rec) {
+  if (!rec) return "";
+  return `${rec.listing_type || ""}:${canonicalSourceId(rec.source)}:${rec.source_listing_id || ""}`;
+}
+
+export function assetGradeClass(grade) {
+  if (grade === "A") return "grade-a";
+  if (grade === "B") return "grade-b";
+  if (grade === "C") return "grade-c";
+  return "grade-d";
+}
+
 export function sortItems(items, mode) {
   const arr = (items || []).slice();
   const num = (v, fb) => (v === null || v === undefined ? fb : Number(v));
-  if (mode === "gross_desc") {
+  if (mode === "score_desc") {
+    arr.sort(
+      (a, b) =>
+        num(b.insights_summary && b.insights_summary.total_score, -1) -
+        num(a.insights_summary && a.insights_summary.total_score, -1)
+    );
+  } else if (mode === "gross_desc") {
     arr.sort((a, b) => num(b.latest && b.latest.annual_yield_pct, -1) - num(a.latest && a.latest.annual_yield_pct, -1));
   } else if (mode === "net_desc") {
     arr.sort((a, b) => num(b.latest && b.latest.net_annual_yield_pct, -1) - num(a.latest && a.latest.net_annual_yield_pct, -1));
@@ -348,9 +442,13 @@ export function scopeColor(name, idx = 0) {
 export function beikeVerificationPage(source) {
   const t = source?.telemetry;
   if (source?.id !== "beike" || !["circuit_open", "half_open"].includes(t?.state)) return "";
-  if (typeof t.verification_page !== "string") return "";
+  return beikeListingPage(t.verification_page);
+}
+
+export function beikeListingPage(page) {
+  if (typeof page !== "string") return "";
   try {
-    const url = new URL(t.verification_page);
+    const url = new URL(page);
     if (url.protocol !== "https:" || url.port || url.href !== url.origin + url.pathname) return "";
     const saleOrCommunity =
       /^[a-z0-9-]+\.ke\.com$/.test(url.hostname) && /^\/(ershoufang|xiaoqu)\//.test(url.pathname);
@@ -366,18 +464,61 @@ export function beikeVerificationAction(page, includeAppCheck = false) {
   const button = includeAppCheck
     ? '<button type="button" class="btn btn-glass btn-xs" data-beike-access="last_blocked">用应用验证此页</button>'
     : "";
-  return `<div class="beike-verification"><a class="btn btn-ghost btn-xs" data-external-link href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer">打开贝壳原页验证 ↗</a>${button ? ` ${button}` : ""}<span>如页面要求，请在外部浏览器完成验证。冷却结束后可在应用中复测。</span></div>`;
+  return `<div class="beike-verification"><a class="btn btn-ghost btn-xs" data-external-link href="${escapeHtml(page)}" target="_blank" rel="noopener noreferrer">打开贝壳原页验证 ↗</a>${button ? ` ${button}` : ""}<span>按网页提示完成验证，等提示时间到了再回这里测试。</span></div>`;
 }
 
 export function beikeCheckMessage(res) {
-  const session =
-    res.session_mode === "configured"
-      ? "应用已配置登录 Cookie"
-      : res.session_mode === "guest"
-        ? "应用未配置登录 Cookie"
-        : "";
-  const outcome = res.message || (res.attempted && (res.ok ? `读取到 ${res.fetched_count} 条挂牌` : "访问失败"));
-  return [session, res.attempted === false && "已跳过请求", outcome].filter(Boolean).join(" · ");
+  const session = { guest: "应用使用访客身份", configured: "应用已保存登录信息" }[res.session_mode];
+  const skipped = res.attempted === false;
+  const message = res.message || "";
+  let outcome;
+  switch (res.status) {
+    case "ok":
+    case "empty":
+      if (res.attempted !== true || !res.ok) {
+        outcome = "还没有确认能否读取房源。";
+      } else if (res.status === "empty") {
+        outcome = "已打开房源列表，符合条件的有 0 套。";
+      } else {
+        outcome = Number.isInteger(res.fetched_count) && res.fetched_count > 0
+          ? `已读到 ${res.fetched_count} 套房源。` : "已打开房源列表。";
+      }
+      break;
+    case "needs_cookie": {
+      const action = res.session_mode === "configured" ? "请更新应用的登录信息后再试。" : "可以先在浏览器里看房。";
+      outcome = `${skipped ? "上次查询时，" : ""}贝壳要求登录。${action}`;
+      break;
+    }
+    case "needs_verification":
+    case "blocked":
+    case "cooldown": {
+      const seconds = res.source_status?.telemetry?.by_source?.beike?.cooldown_remaining_secs;
+      const minutes = seconds > 0 ? Math.ceil(seconds / 60) : message.match(/剩余\s*约?\s*(\d+)\s*分钟/)?.[1];
+      if (res.status === "needs_verification" || message.includes("人工安全验证")) {
+        outcome = "贝壳要求验证，请打开房源页，按网页提示操作。";
+      } else if (message.includes("正在进行")) outcome = "已有测试正在进行，请稍等。";
+      else if (message.includes("请先核验")) outcome = "请先测试上次受限的房源页。";
+      else outcome = "贝壳暂时限制了访问。";
+      if (minutes) outcome += `约 ${minutes} 分钟后再试。`;
+      break;
+    }
+    case "busy":
+      outcome = "已有测试正在进行，请稍等。";
+      break;
+    case "no_target":
+      outcome = "没有待验证的房源页，可以先测试二手房或整租。";
+      break;
+    case "invalid_target":
+      outcome = message.includes("请先核验") ? "请先测试上次受限的房源页。"
+        : res.page_url ? "这个页面请在贝壳官网查看。" : "请确认城市和小区后再试。";
+      break;
+    case "unsupported_city":
+      outcome = "暂时查不到这个城市，请检查城市名或换一个城市。";
+      break;
+    default:
+      outcome = "这次没能读取房源，暂时无法确认房源数量。";
+  }
+  return [skipped && "这次未查询。", outcome, session && `（${session}）`].filter(Boolean).join("");
 }
 
 export function isUpdateAvailableState(st) {

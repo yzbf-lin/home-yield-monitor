@@ -59,6 +59,12 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
         source: sp.get("source") || null,
       });
     }
+    if (path === "/api/insights") {
+      return invoke("get_market_insights");
+    }
+    if (path === "/api/alerts/config") {
+      return invoke("get_alert_config");
+    }
     if (path === "/api/sources") {
       return invoke("get_source_config");
     }
@@ -86,6 +92,12 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
         includeExcluded: inc === "1" || inc === "true",
       });
     }
+    m = path.match(/^\/api\/communities\/(\d+)\/insights$/);
+    if (m) {
+      return invoke("get_community_insights", {
+        communityId: Number(m[1]),
+      });
+    }
     if (path === "/api/sync/status") {
       return invoke("get_sync_status");
     }
@@ -94,6 +106,9 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
     }
     if (path === "/api/desktop/status") {
       return invoke("cmd_get_desktop_status");
+    }
+    if (path === "/api/desktop/behavior") {
+      return invoke("get_desktop_behavior");
     }
     if (path === "/api/app/update") {
       return invoke("get_app_update_status");
@@ -126,6 +141,12 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
         force: body.force !== undefined ? Boolean(body.force) : true,
       });
     }
+    if (path === "/api/alerts/config") {
+      return invoke("update_alert_config", { payload: body });
+    }
+    if (path === "/api/alerts/test") {
+      return invoke("test_alert_delivery");
+    }
     if (path === "/api/sources") {
       return invoke("update_source_config", { payload: body });
     }
@@ -157,6 +178,9 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
     }
     if (path === "/api/desktop/shortcut") {
       return invoke("manage_desktop_shortcut", { payload: body });
+    }
+    if (path === "/api/desktop/behavior") {
+      return invoke("update_desktop_behavior", { payload: body });
     }
     if (path === "/api/app/update/check") {
       return invoke("check_app_update");
@@ -221,6 +245,13 @@ export function openExternalUrl(url) {
   } else if (typeof window !== "undefined") {
     window.open(url, "_blank", "noopener,noreferrer");
   }
+}
+
+export async function hideWindowToTray() {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  await invoke("window_hide_to_tray");
+  return true;
 }
 
 export async function exportNativeData(format = "csv", communityId = null, days = 365) {

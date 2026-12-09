@@ -2,7 +2,7 @@ use super::telemetry::{HealthState, SourceHealthEntry, SourceHealthRegistry};
 use super::{panic_payload_message, SourceManager};
 use crate::analytics::{matches_community, median_of, round_digits};
 use crate::beike::session::safe_beike_listing_url;
-use crate::beike::{rent_verification_url, verification_list_url};
+use crate::beike::{rent_verification_url, sale_search_url, verification_list_url};
 use crate::cities::{resolve_city, CityInfo};
 use crate::http_client::HttpError;
 use crate::models::{source_display_name, Community, ListingRecord};
@@ -349,6 +349,25 @@ impl SourceManager {
             ));
         }
 
+        let mut result = self.test_cookie_for_city(source_id, &city, kw)?;
+        if source_id == "beike" && result["status"] == HealthState::NeedsCookie.as_str() {
+            if let Some(page) = city
+                .lianjia_code
+                .as_deref()
+                .and_then(|code| sale_search_url(code, kw))
+            {
+                result["page_url"] = json!(page);
+            }
+        }
+        Ok(result)
+    }
+
+    fn test_cookie_for_city(
+        &self,
+        source_id: &str,
+        city: &CityInfo,
+        kw: &str,
+    ) -> Result<Value, String> {
         let _beike_guard = if source_id == "beike" {
             match self.begin_beike_check(BeikeCheckTarget::SaleCookieTest) {
                 Ok((guard, _)) => Some(guard),
@@ -370,7 +389,7 @@ impl SourceManager {
 
         let t0 = Instant::now();
         let res = match source_id {
-            "beike" => self.beike.fetch_sale_listings(&city, kw),
+            "beike" => self.beike.fetch_sale_listings(city, kw),
             "xingfuli" => self.xingfuli.fetch_sale_listings(&city.fang_code, kw),
             "anjuke" => self
                 .anjuke
@@ -894,13 +913,29 @@ mod verification_page_tests {
             Err(HttpError::AuthRequired("401".into()))
         });
         assert_eq!(login["status"], "needs_cookie");
+        assert_eq!(login["page_url"], url);
         assert_eq!(login["attempted"], true);
         assert!(login["message"].as_str().unwrap().contains("访客会话"));
         let stored = sources.telemetry.export_json();
         let skipped = sources.verify_beike_access_with("rent", "福州", "", no_request);
         assert_eq!(skipped["status"], "needs_cookie");
+        assert_eq!(
+            skipped["page_url"],
+            "https://fz.zu.ke.com/zufang/rt200600000001/"
+        );
         assert_eq!(skipped["attempted"], false);
         assert!(skipped["message"].as_str().unwrap().contains("上次"));
+        let sale = sources.test_cookie("beike", "北京", " 东 ").unwrap();
+        assert_eq!(sale["status"], "needs_cookie");
+        assert_eq!(sale["attempted"], false);
+        assert_eq!(
+            sale["page_url"],
+            "https://bj.ke.com/ershoufang/rs%E4%B8%9C/"
+        );
+        let invalid = sources
+            .test_cookie("beike", "北京", "https://example.org/")
+            .unwrap();
+        assert!(invalid.get("page_url").is_none());
         assert_eq!(sources.telemetry.export_json(), stored);
 
         sources.telemetry.reset_source_state("beike");

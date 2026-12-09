@@ -9,6 +9,7 @@ import {
   isCoreSource,
   activeSourcesForStrategy,
   renderSourceBadge,
+  beikeListingPage,
   beikeVerificationPage,
   beikeVerificationAction,
   beikeCheckMessage,
@@ -141,6 +142,19 @@ export function syncOpenSourceModalHealth(syncState) {
   renderSourceModalState();
 }
 
+function appendBeikeBrowserLink(result, url) {
+  const page = beikeListingPage(url);
+  if (!page) return;
+  const link = document.createElement("a");
+  link.href = page;
+  link.dataset.externalLink = "";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.className = "btn btn-ghost btn-xs beike-browser-link";
+  link.textContent = "在浏览器查看这些房源 ↗";
+  result.append(link);
+}
+
 function renderBeikeAccessCheck() {
   const isBeike = getSelectedCookieSource() === "beike";
   const meta = sourceCatalog.find((s) => s.id === "beike");
@@ -170,6 +184,7 @@ function renderBeikeAccessCheck() {
     }
     result.className = `cookie-result ${check.pending ? "" : check.ok ? "is-ok" : "is-err"}`;
     result.textContent = check.message;
+    if (check.browserPage) appendBeikeBrowserLink(result, check.browserPage);
     if (origin === "editor" && check.page && check.page === page) {
       result.insertAdjacentHTML("beforeend", beikeVerificationAction(page));
     }
@@ -209,6 +224,7 @@ async function verifyBeikeAccess(target, origin) {
     if (beikeAccessCheck !== check) return;
     check.ok = res.attempted === true && res.ok;
     check.message = `${label} · ${beikeCheckMessage(res)}`;
+    if (res.status === "needs_cookie") check.browserPage = res.page_url;
     const st = res.source_status;
     if (st) {
       statusUpdated = st;
@@ -413,6 +429,7 @@ function renderSourceModalState() {
       const sec = $("cookieConfigSection");
       if (sec) sec.scrollIntoView({ behavior: "smooth", block: "nearest" });
       const inp = $("cookieInput");
+      if ($("cookieLoginDetails")) $("cookieLoginDetails").open = true;
       if (inp) inp.focus();
     });
   });
@@ -430,8 +447,9 @@ function syncCookieEditorPanel() {
   const clearBtn = $("btnClearCookie");
   const testBtn = $("btnTestCookie");
   const help = $("cookieHelpText");
-  const guide = $("beikeCookieGuide");
   const input = $("cookieInput");
+  const details = $("cookieLoginDetails");
+  const isBeike = sid === "beike";
   const result = $("cookieTestResult");
   if (result?.dataset.testSource && result.dataset.testSource !== sid) {
     clearCookieTestResult();
@@ -440,13 +458,18 @@ function syncCookieEditorPanel() {
   if (action && action.querySelector("a").getAttribute("href") !== beikeVerificationPage(meta)) {
     action.remove();
   }
-  if (guide) guide.classList.toggle("hidden", sid !== "beike");
   if (input) {
+    if (input.dataset.source !== sid) {
+      input.value = "";
+      input.dataset.source = sid;
+      if (details) details.open = !isBeike;
+    }
     input.placeholder =
-      sid === "beike"
-        ? "例如 name=value; another=value"
+      isBeike
+        ? "每行一项，例如 city=fz"
         : "在浏览器登录官网后按 F12 → Network → 任选该站点请求 → 复制 Request Headers 中的 Cookie 值粘贴至此…";
   }
+  if ($("btnOpenCookieLogin")) $("btnOpenCookieLogin").textContent = isBeike ? "打开贝壳官网 ↗" : "打开官网登录页 ↗";
   const needsLogin = meta && (meta.health === "needs_cookie" || meta.cookie_required);
   if (testBtn) {
     testBtn.disabled = Boolean(cookieTestSource || (sid === "beike" && beikeAccessCheck?.pending));
@@ -454,36 +477,35 @@ function syncCookieEditorPanel() {
   }
   if (help) {
     help.textContent =
-      sid === "beike"
-        ? "遇到验证码或限流时，按面板显示的冷却时间等待后再测试。"
+      isBeike
+        ? "已有登录信息可以一次粘贴多行。每行写“名称=值”，或直接粘贴名称和值两列。只保存在本机。"
         : "Cookie 保存在本机 data/home_viewer.db。站点要求重新登录时，请更新已保存的 Cookie。";
   }
   if (pill) {
     if (meta && meta.cookie_configured) {
       if (meta.health === "needs_cookie") {
         pill.className = "tag-pill tag-warn";
-        pill.textContent = "已配置 · 可能过期";
+        pill.textContent = isBeike ? "请更新登录信息" : "已配置 · 可能过期";
       } else {
         pill.className = "tag-pill tag-ok";
-        pill.textContent = "已配置本机 Cookie";
+        pill.textContent = isBeike ? "已保存登录信息" : "已配置本机 Cookie";
       }
     } else if (needsLogin) {
       pill.className = "tag-pill tag-warn";
-      pill.textContent = "未配置 · 需要登录";
+      pill.textContent = isBeike ? "应用需要登录" : "未配置 · 需要登录";
     } else {
       pill.className = "tag-pill tag-muted";
-      pill.textContent = "未配置（匿名）";
+      pill.textContent = isBeike ? "访客" : "未配置（匿名）";
     }
   }
   if (prev) {
-    prev.textContent =
-      meta && meta.cookie_configured
+    prev.textContent = isBeike
+      ? needsLogin ? "浏览器里的登录只对浏览器生效。" : ""
+      : meta && meta.cookie_configured
         ? `已保存摘要：${meta.cookie_preview || "***"}（${meta.cookie_len || 0} 字符）`
         : needsLogin
           ? "请在官网登录后配置本人的 Cookie"
-          : sid === "beike"
-            ? "可直接测试公开房源页面"
-            : "当前使用公开匿名访问。粘贴登录后 Cookie 可提升批量配额";
+          : "当前使用公开匿名访问。粘贴登录后 Cookie 可提升批量配额";
   }
   if (clearBtn) {
     clearBtn.disabled = !(meta && meta.cookie_configured);
@@ -495,7 +517,7 @@ async function handleSaveCookie() {
   const sid = getSelectedCookieSource();
   const raw = (($("cookieInput") && $("cookieInput").value) || "").trim();
   if (!raw) {
-    showToast("请先粘贴从浏览器复制的 Cookie 字符串");
+    showToast("请先填写登录信息");
     return;
   }
   const btn = $("btnSaveCookie");
@@ -516,21 +538,21 @@ async function handleSaveCookie() {
     if (resEl && getSelectedCookieSource() === sid) {
       resEl.dataset.testSource = sid;
       resEl.className = "cookie-result is-ok";
-      resEl.textContent = `已保存 ${SOURCE_LABELS[sid] || sid} Cookie，可点击「${sid === "beike" ? "测试二手房访问" : "验证当前 Cookie"}」测试连通性。`;
+      resEl.textContent = sid === "beike" ? "已保存，请再测试一次二手房或整租。" : "已保存，请点击「验证当前 Cookie」。";
     }
-    showToast(`已保存 ${SOURCE_LABELS[sid] || sid} 本机 Cookie`);
+    showToast(`已保存${SOURCE_LABELS[sid] || sid}登录信息`);
   } catch (err) {
     clearEditorBeikeCheck();
     renderBeikeAccessCheck();
     if (resEl && getSelectedCookieSource() === sid) {
       resEl.dataset.testSource = sid;
       resEl.className = "cookie-result is-err";
-      resEl.textContent = `保存 Cookie 失败：${err.message}`;
+      resEl.textContent = `保存失败：${err.message}`;
     }
     showToast(`保存失败：${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = "保存 Cookie";
+    btn.textContent = "保存登录信息";
   }
 }
 
@@ -553,9 +575,9 @@ async function handleClearCookie() {
     if (resEl && getSelectedCookieSource() === sid) {
       resEl.dataset.testSource = sid;
       resEl.className = "cookie-result";
-      resEl.textContent = `已清除 ${SOURCE_LABELS[sid] || sid} 的本机 Cookie。`;
+      resEl.textContent = `已清除${SOURCE_LABELS[sid] || sid}的本机登录信息。`;
     }
-    showToast(`已清除 ${SOURCE_LABELS[sid] || sid} Cookie`);
+    showToast(`已清除${SOURCE_LABELS[sid] || sid}登录信息`);
   } catch (err) {
     showToast(`清除失败：${err.message}`);
   } finally {
@@ -597,6 +619,7 @@ async function handleTestCookie() {
     if (resEl?.dataset.testSource === sid) {
       resEl.className = `cookie-result ${ok ? "is-ok" : "is-err"}`;
       resEl.textContent = beike ? beikeCheckMessage(res) : res.message || (ok ? "验证通过" : "验证未通过");
+      if (beike && res.status === "needs_cookie") appendBeikeBrowserLink(resEl, res.page_url);
       if (beike && res.source_id === sid && res.attempted === true && !ok && res.status === "blocked") {
         const source = res.source_status?.sources?.find((s) => s.id === sid);
         const page = beikeVerificationPage(source);
@@ -867,7 +890,7 @@ export function bindSourceEvents({ onOverviewRefresh, loadCityDatalist } = {}) {
     $("probeKeyword").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        handleRunSourceProbe();
+        handleTestCookie();
       }
     });
   }

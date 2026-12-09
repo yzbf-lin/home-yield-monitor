@@ -13,6 +13,10 @@ export const state = {
   initializedView: false,
   selectedHistory: [],
   selectedListings: [],
+  selectedInsights: null,
+  marketInsights: null,
+  radarTab: "bargains",
+  lbConfFilter: "all",
   trendMetric: "annual_yield_pct",
   auditTab: "sale",
   includeExcluded: false,
@@ -82,6 +86,7 @@ export function updateGlider(containerId) {
 export function updateAllGliders() {
   requestAnimationFrame(() => {
     updateGlider("macroTrendTabs");
+    updateGlider("radarTabs");
     updateGlider("detailSubTabs");
     updateGlider("addModeTabs");
     updateGlider("lbSortTabs");

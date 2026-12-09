@@ -306,6 +306,25 @@
                 <div id="homeTopTracksBox" class="top-tracks-list"></div>
               </section>
             </div>
+
+            <section class="panel glass-panel specular-surface" id="marketRadarSection" aria-label="市场异动与笋盘雷达">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title-row">
+                    <h3>市场异动与笋盘雷达</h3>
+                    <button type="button" class="text-link" id="btnRadarOpenSettings">预警规则</button>
+                  </div>
+                  <div class="radar-pulse-strip" id="radarPulseStrip"></div>
+                </div>
+                <div class="segmented" id="radarTabs" role="tablist">
+                  <span class="seg-glider" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-rtab="bargains">低估笋盘 <span class="tab-cnt" id="radarBargainsCnt">0</span></button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-rtab="cuts">降价房源 <span class="tab-cnt" id="radarCutsCnt">0</span></button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false" data-rtab="briefing">预警简报 <span class="tab-cnt" id="radarAlertsCnt">0</span></button>
+                </div>
+              </div>
+              <div id="radarBodyBox"></div>
+            </section>
           </div>
         </div>
 
@@ -376,10 +395,16 @@
               <p class="detail-location">与左侧区域标签及搜索词实时联动，点击任意楼盘行下钻单盘研报</p>
             </div>
             <div class="detail-controls">
+              <select id="lbConfFilter" class="select-glass select-compact" aria-label="按样本置信度筛选">
+                <option value="all">全部置信度</option>
+                <option value="reliable">高/中置信</option>
+                <option value="high">仅高置信</option>
+              </select>
               <div class="segmented" id="lbSortTabs" role="tablist">
                 <span class="seg-glider" aria-hidden="true"></span>
                 <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-lbsort="gross_desc">毛租售比 ↓</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="net_desc">净租售比 ↓</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="score_desc">综合评分 ↓</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="sale_asc">售单价 ↑</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" data-lbsort="rent_desc">租单价 ↓</button>
               </div>
@@ -391,16 +416,17 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th class="num-col" style="width: 48px;">#</th>
+                    <th class="num-col" style="width: 44px;">#</th>
                     <th>区域</th>
                     <th>楼盘 / 赛道</th>
+                    <th class="num-col">资产评分</th>
                     <th>来源</th>
                     <th class="num-col">毛租售比</th>
                     <th class="num-col">净租售比</th>
-                    <th class="num-col">月租售比</th>
                     <th class="num-col">售单价</th>
                     <th class="num-col">租单价</th>
-                    <th class="num-col">有效样本(售/租)</th>
+                    <th class="num-col">离散 / 在架</th>
+                    <th class="num-col">样本 / 置信</th>
                   </tr>
                 </thead>
                 <tbody id="leaderboardTbody"></tbody>
@@ -418,6 +444,7 @@
                 <span class="segment-tag hidden" id="detailRoomTag"></span>
                 <span class="segment-tag hidden" id="detailDedupTag">已合并重复铺房</span>
                 <span class="segment-tag hidden" id="detailSourceTag" title="当前快照实际采集数据源"></span>
+                <span class="segment-tag hidden" id="detailDriverTag" title="租售比变动归因"></span>
                 <span class="paused-tag hidden" id="detailPausedTag">已暂停自动采集</span>
               </div>
               <p class="detail-location" id="detailLocation">—</p>
@@ -435,9 +462,9 @@
           <div class="detail-subnav">
             <div class="segmented" id="detailSubTabs" role="tablist" aria-label="单盘研报分区">
               <span class="seg-glider" aria-hidden="true"></span>
-              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-dtab="trend">趋势与收益率刻度</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="netlab">净回报测算假设</button>
-              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="audit">房源审计与基准</button>
+              <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-dtab="trend">趋势与质地评分</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="netlab">净回报与杠杆测算</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dtab="audit">房源审计与户型</button>
             </div>
             <span class="panel-note" id="rulerVerdict">—</span>
           </div>
@@ -492,6 +519,7 @@
                     <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="sale_unit_median">售单价</button>
                     <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="rent_unit_median">租单价</button>
                     <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="price_to_monthly_rent">租售比 1:N</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="inventory">挂牌库存</button>
                     <button type="button" class="seg-btn" role="tab" aria-selected="false" data-metric="district_12m_price">所在区12月房价</button>
                   </div>
                 </div>
@@ -522,6 +550,14 @@
                     </div>
                   </div>
                 </div>
+              </section>
+
+              <section class="panel glass-panel specular-surface" aria-label="流动性与资产质地评估">
+                <div class="panel-head-inline">
+                  <h3>流动性与资产质地综合评估</h3>
+                  <span class="panel-note">收益 40 · 流动性 30 · 产权/房龄/抗跌 30</span>
+                </div>
+                <div id="assetAssessmentBox"></div>
               </section>
             </div>
 
@@ -556,6 +592,42 @@
                   <button type="submit" class="btn btn-liquid-primary btn-sm">保存并重算历史</button>
                 </form>
                 <div class="net-waterfall-grid" id="netWaterfallBox"></div>
+              </section>
+
+              <section class="panel glass-panel specular-surface" aria-label="杠杆现金流与目标买点测算">
+                <div class="panel-head-inline">
+                  <h3>杠杆现金流与目标买点反推</h3>
+                  <span class="panel-note">结合首付、按揭利率与期望净回报，实时测算以租养贷平衡点与抄底目标价</span>
+                </div>
+                <div class="net-params-bar glass-inset">
+                  <label class="net-param-item">
+                    <span>首付</span>
+                    <input type="number" step="5" min="10" max="100" id="lvDownPct" value="20" />
+                    <em>%</em>
+                  </label>
+                  <label class="net-param-item">
+                    <span>贷利率</span>
+                    <input type="number" step="0.05" min="0" max="12" id="lvRatePct" value="3.05" />
+                    <em>%</em>
+                  </label>
+                  <label class="net-param-item">
+                    <span>年限</span>
+                    <input type="number" step="1" min="1" max="40" id="lvYears" value="30" />
+                    <em>年</em>
+                  </label>
+                  <label class="net-param-item">
+                    <span>面积</span>
+                    <input type="number" step="5" min="15" max="500" id="lvArea" value="85" />
+                    <em>㎡</em>
+                  </label>
+                  <label class="net-param-item">
+                    <span>期望净回报</span>
+                    <input type="number" step="0.1" min="1" max="12" id="lvTargetYield" value="3.5" />
+                    <em>%</em>
+                  </label>
+                  <button type="button" class="btn btn-glass btn-sm" id="btnSaveLeverageDefaults">设为默认</button>
+                </div>
+                <div class="net-waterfall-grid" id="leverageResultsBox"></div>
               </section>
             </div>
 
@@ -596,7 +668,7 @@
             <div>
               <div class="detail-title-line">
                 <h2 id="settingsHeading">设置</h2>
-                <span class="segment-tag tabular" id="settingsVersionChip">v0.2.2</span>
+                <span class="segment-tag tabular" id="settingsVersionChip">v0.3.0</span>
               </div>
               <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理定时采集与桌面快捷键</p>
             </div>
@@ -633,7 +705,7 @@
                       <div class="settings-ver-grid glass-inset">
                         <div>
                           <span class="ver-k">当前版本</span>
-                          <strong class="ver-v tabular" id="updCurrentVer">v0.2.2</strong>
+                          <strong class="ver-v tabular" id="updCurrentVer">v0.3.0</strong>
                         </div>
                         <div>
                           <span class="ver-k">最新版本</span>
@@ -739,6 +811,19 @@
                 <div class="settings-card glass-panel settings-hub-list">
                   <div class="settings-hub-row">
                     <div class="settings-row-copy">
+                      <strong>系统托盘模式（关闭后隐藏至托盘）</strong>
+                      <small id="setTraySummary">开启后点击关闭按钮将缩入系统托盘后台运行，不在桌面与任务栏显示；点击托盘图标恢复窗口，右键托盘可完全退出</small>
+                    </div>
+                    <div class="settings-hub-actions">
+                      <button type="button" class="btn btn-ghost btn-sm hidden" id="btnHideToTrayNow" title="立即隐藏窗口到系统托盘">缩入托盘</button>
+                      <label class="toggle-switch" title="开启或关闭系统托盘模式">
+                        <input type="checkbox" id="chkCloseToTray" aria-label="开启关闭窗口最小化到系统托盘" />
+                        <span class="toggle-slider" aria-hidden="true"></span>
+                      </label>
+                    </div>
+                  </div>
+                  <div class="settings-hub-row">
+                    <div class="settings-row-copy">
                       <strong>每日无感自动采集与运行日志</strong>
                       <small id="setSchSummary">正在读取计划任务状态…</small>
                     </div>
@@ -752,6 +837,61 @@
                     <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenDesktop">快捷方式与快捷键</button>
                   </div>
                 </div>
+              </section>
+
+              <section class="settings-section" id="settingsAlertsSection" aria-labelledby="settingsAlertsHeading">
+                <div class="settings-sec-head">
+                  <h3 id="settingsAlertsHeading">市场异动预警与简报推送</h3>
+                  <p>每日自动采集完成后评估降价房源、低估笋盘、目标净租售比与库存激增，支持系统桌面通知与飞书/企微/钉钉 Webhook 推送。</p>
+                </div>
+
+                <form class="settings-card glass-panel alert-settings-card" id="alertConfigForm">
+                  <div class="alert-toggles-row">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="alEnabled" checked />
+                      <span>启用自动市场异动评估</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="alDesktopNotify" checked />
+                      <span>采集完成触发系统桌面通知</span>
+                    </label>
+                  </div>
+                  <div class="alert-thresholds-grid">
+                    <label class="field">
+                      <span>目标净租售比预警 (%)</span>
+                      <input type="number" step="0.1" min="1" max="12" id="alMinNetYield" value="3.5" />
+                    </label>
+                    <label class="field">
+                      <span>单套直降预警阈值 (%)</span>
+                      <input type="number" step="0.5" min="1" max="40" id="alMinPriceDrop" value="5" />
+                    </label>
+                    <label class="field">
+                      <span>低估笋盘折价阈值 (%)</span>
+                      <input type="number" step="0.5" min="4" max="40" id="alMinBargain" value="10" />
+                    </label>
+                    <label class="field">
+                      <span>30日价格回撤预警 (%)</span>
+                      <input type="number" step="0.5" min="1" max="40" id="alMaxDrawdown" value="6" />
+                    </label>
+                    <label class="field">
+                      <span>在售库存激增阈值 (%)</span>
+                      <input type="number" step="5" min="10" max="200" id="alInvSurge" value="30" />
+                    </label>
+                    <label class="field">
+                      <span>优质资产综合评分线</span>
+                      <input type="number" step="1" min="40" max="95" id="alMinScore" value="75" />
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Webhook 推送地址（可选，自动识别飞书 / 钉钉 / 企业微信 / 通用 JSON）</span>
+                    <input type="url" id="alWebhookUrl" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+                  </label>
+                  <div class="alert-form-foot">
+                    <button type="button" class="btn btn-glass btn-sm" id="btnTestAlertPush">立即生成简报并测试推送</button>
+                    <button type="submit" class="btn btn-liquid-primary btn-sm" id="btnSaveAlertConfig">保存预警规则</button>
+                  </div>
+                  <div class="cookie-result hidden" id="alertTestResultBox" role="status"></div>
+                </form>
               </section>
 
               <section class="settings-section" aria-labelledby="settingsAboutHeading">
@@ -1333,15 +1473,14 @@
 
         <div class="source-section" id="cookieConfigSection">
           <div class="source-sec-head">
-            <h3 class="subhead" style="margin: 0;">3. 平台登录 Cookie 配置（可选）</h3>
-            <span class="panel-note">手动配置的 Cookie 保存在本机数据库</span>
+            <h3 class="subhead" style="margin: 0;">3. 测试房源访问</h3>
           </div>
           <div class="cookie-panel glass-inset">
             <div class="cookie-bar">
               <label class="field" style="min-width: 210px;">
                 <span>目标平台</span>
                 <select id="cookieSourceSelect">
-                  <option value="beike">贝壳找房 (ke.com · 按需登录)</option>
+                  <option value="beike">贝壳找房</option>
                   <option value="anjuke">安居客移动 (m.anjuke.com · 提升限额推荐)</option>
                   <option value="wuba">58同城移动 (m.58.com · 提升限额可选)</option>
                   <option value="xingfuli">幸福里 (m.xflapp.com · 可选)</option>
@@ -1349,35 +1488,41 @@
                 </select>
               </label>
               <div class="cookie-status-row">
-                <span class="tag-pill tag-muted" id="cookieStatusPill">未配置</span>
-                <span class="cookie-preview tabular" id="cookiePreviewText">当前使用匿名公开访问</span>
-                <button type="button" class="btn btn-ghost btn-xs" id="btnOpenCookieLogin">打开官网登录页 ↗</button>
+                <span class="tag-pill tag-muted" id="cookieStatusPill">访客</span>
+                <span class="cookie-preview tabular" id="cookiePreviewText"></span>
+                <button type="button" class="btn btn-ghost btn-xs" id="btnOpenCookieLogin">打开贝壳官网 ↗</button>
               </div>
             </div>
-            <section class="cookie-guide" id="beikeCookieGuide" aria-labelledby="beikeCookieGuideTitle">
-              <h4 id="beikeCookieGuideTitle">贝壳找房 · 首次使用与 Cookie 更新</h4>
-              <ol>
-                <li><strong>先测试房源访问。</strong>在下方「多源实时探活对比」填写「实测城市」和可选的小区关键词，再点击「测试二手房访问」或「测试整租访问」。关键词留空时查询全市。</li>
-                <li><strong>浏览器和应用分别维护登录状态。</strong>应用显示「应用未配置登录 Cookie」时会以访客身份请求房源，即使浏览器已经登录。若站点要求登录，点击「打开官网登录页」，在浏览器登录本人账号并打开目标房源页面。</li>
-                <li><strong>复制当前会话的 Cookie。</strong>在刚才的房源页按 F12，打开「网络（Network）」并刷新页面。选中地址与该房源页一致的文档请求，在「请求标头（Request Headers）」中复制 <code>Cookie</code> 的值。</li>
-                <li><strong>保存并复测。</strong>将复制的值粘贴到下方输入框，点击「保存 Cookie」即可替换旧值。保持刚才的城市和小区关键词，重新测试所需的房源类型。</li>
-              </ol>
-            </section>
-            <label class="field">
-              <span>粘贴本机浏览器请求头中的 Cookie 字符串（可含或不含 Cookie: 前缀）</span>
-              <textarea id="cookieInput" class="cookie-textarea" rows="2" placeholder="例如 name=value; another=value"></textarea>
-            </label>
-            <div class="cookie-actions">
-              <span class="cookie-help" id="cookieHelpText">遇到验证码或限流时，按面板显示的冷却时间等待后再测试。</span>
-              <div class="source-save-btns">
-                <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearCookie">清除 Cookie</button>
-                <button type="button" class="btn btn-glass btn-sm" id="btnTestCookie">测试二手房访问</button>
-                <button type="button" class="btn btn-glass btn-sm" id="btnBeikeAccess" data-beike-access="rent">测试整租访问</button>
-                <button type="button" class="btn btn-liquid-primary btn-sm" id="btnSaveCookie">保存 Cookie</button>
-              </div>
+            <div class="probe-controls">
+              <label class="field">
+                <span>城市</span>
+                <input type="text" id="probeCity" list="cityDatalist" value="福州" placeholder="如：福州" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>小区（可选）</span>
+                <input type="text" id="probeKeyword" value="中海寰宇" placeholder="留空查全市" />
+              </label>
             </div>
-            <div class="cookie-result hidden" id="cookieTestResult"></div>
+            <div class="source-save-btns">
+              <button type="button" class="btn btn-glass btn-sm" id="btnTestCookie">测试二手房访问</button>
+              <button type="button" class="btn btn-glass btn-sm" id="btnBeikeAccess" data-beike-access="rent">测试整租访问</button>
+            </div>
+            <div class="cookie-result hidden" id="cookieTestResult" role="status"></div>
             <div class="cookie-result hidden" id="beikeEditorAccessResult" role="status"></div>
+            <details class="cookie-login-details" id="cookieLoginDetails">
+              <summary>填写已有登录信息（可选）</summary>
+              <div class="cookie-login-fields">
+                <p class="cookie-help" id="cookieHelpText">浏览器里的登录只对浏览器生效。在这里保存的信息只存放在本机。</p>
+                <label class="field">
+                  <span id="cookieInputLabel">登录信息（Cookie）</span>
+                  <textarea id="cookieInput" class="cookie-textarea" rows="3" spellcheck="false" autocomplete="off" placeholder="每行一项，例如 city=fz"></textarea>
+                </label>
+                <div class="source-save-btns">
+                  <button type="button" class="btn btn-liquid-primary btn-sm" id="btnSaveCookie">保存登录信息</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearCookie">清除登录信息</button>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -1385,18 +1530,10 @@
 
         <div class="source-section">
           <div class="source-sec-head">
-            <h3 class="subhead" style="margin: 0;">4. 多源实时探活对比</h3>
-            <span class="panel-note">不写入数据库，分平台独立泳道实测 7 大数据源 + 链家/贝壳公开体量的真实报价与延迟</span>
+            <h3 class="subhead" style="margin: 0;">4. 比较各平台的房源</h3>
+            <span class="panel-note">使用上面选好的城市和小区。</span>
           </div>
           <div class="probe-controls">
-            <label class="field">
-              <span>实测城市</span>
-              <input type="text" id="probeCity" list="cityDatalist" value="福州" placeholder="如：福州、北京、杭州" autocomplete="off" />
-            </label>
-            <label class="field">
-              <span>实测小区关键词</span>
-              <input type="text" id="probeKeyword" value="中海寰宇" placeholder="如：中海寰宇、旗山大院、望京西园" />
-            </label>
             <div class="field">
               <button type="button" class="btn btn-glass" id="btnRunSourceProbe">立即全源实测</button>
             </div>

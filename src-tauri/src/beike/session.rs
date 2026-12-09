@@ -6,7 +6,7 @@ use crate::http_client::{
 use crate::parse_util::sel;
 use reqwest::blocking::Client;
 use reqwest::cookie::CookieStore as CookieProvider;
-use reqwest::header::HeaderValue;
+use reqwest::header::{HeaderName, HeaderValue};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -44,29 +44,37 @@ fn https_parts(raw: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn validate_beike_cookie_header(raw: &str) -> Result<String, &'static str> {
-    let mut clean = raw.replace(['\r', '\n'], "").trim().to_string();
-    if clean
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:"))
-    {
-        clean = clean[7..].trim().to_string();
+    const INVALID: &str = "每行请填写一项“名称=值”，也可以粘贴名称和值两列。";
+    if raw.trim().is_empty() {
+        return Ok(String::new());
     }
-    if clean.is_empty() {
-        return Ok(clean);
+    let mut pairs = Vec::new();
+    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let line = if line.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("cookie:")) {
+            &line[7..]
+        } else {
+            line
+        };
+        for item in line.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let (name, value) = item.split_once(['=', '\t']).ok_or(INVALID)?;
+            let name = name.trim();
+            let value = value.trim();
+            if HeaderName::from_bytes(name.as_bytes()).is_err()
+                || !value.is_ascii()
+                || value.contains('\t')
+                || HeaderValue::from_str(value).is_err()
+            {
+                return Err(INVALID);
+            }
+            let pair = format!("{name}={value}");
+            cookie_store::RawCookie::parse(&pair).map_err(|_| INVALID)?;
+            pairs.push(pair);
+        }
     }
-    let mut pairs = clean
-        .split(';')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .peekable();
-    if !clean.is_ascii()
-        || pairs.peek().is_none()
-        || pairs.any(|p| cookie_store::RawCookie::parse(p).is_err())
-        || HeaderValue::from_str(&clean).is_err()
-    {
-        return Err("请输入贝壳请求头中的 Cookie，格式为 name=value，多项用分号分隔");
+    if pairs.is_empty() {
+        return Err(INVALID);
     }
-    Ok(clean)
+    Ok(pairs.join("; "))
 }
 
 pub(crate) fn safe_beike_listing_url(raw: &str) -> Option<String> {
@@ -522,6 +530,22 @@ impl BeikeSessionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_settings_accept_separate_lines_and_two_columns() {
+        let expected = "fixture=a=b; city=fz";
+        for input in [
+            "fixture=a=b;city=fz",
+            "Cookie: fixture=a=b\r\nCookie: city=fz",
+            "fixture\ta=b\n\ncity\tfz",
+        ] {
+            assert_eq!(validate_beike_cookie_header(input), Ok(expected.into()));
+        }
+        assert_eq!(validate_beike_cookie_header("  "), Ok(String::new()));
+        for invalid in ["=a", "Cookie:", "Set-Cookie: fixture=a; Path=/", "fixture=a\nHost: example.test", "fixture\ta\tmore", "alert(1)"] {
+            assert!(validate_beike_cookie_header(invalid).is_err());
+        }
+    }
 
     #[test]
     fn one_shot_transport_issues_one_get_on_redirect_or_server_error() {

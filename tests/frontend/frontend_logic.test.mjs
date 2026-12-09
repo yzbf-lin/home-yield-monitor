@@ -1,15 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   DEFAULT_SOURCE_PRIORITY,
   activeSourcesForStrategy,
+  assetGradeClass,
+  beikeCheckMessage,
   beikeVerificationAction,
   beikeVerificationPage,
+  computeLeveragePreview,
   computeNetYieldPreview,
+  fmt,
   getSnapshotSources,
   isCoreSource,
   isSingleSourceStrategy,
+  listingTrackingKey,
   median,
   normalizeListingUrl,
   parseKeywordList,
@@ -38,6 +44,10 @@ test("normalizeListingUrl converts legacy Xingfuli URLs and preserves canonical 
   );
   assert.equal(normalizeListingUrl(""), "");
   assert.equal(normalizeListingUrl(null), "");
+  assert.equal(normalizeListingUrl("javascript:alert(1)"), "");
+  assert.equal(normalizeListingUrl("data:text/html,<script>alert(1)</script>"), "");
+  assert.equal(fmt(-0.001, 0, " 元/月"), "0 元/月");
+  assert.equal(fmt(Number.POSITIVE_INFINITY, 1), "—");
 });
 
 test("activeSourcesForStrategy handles single-source, multi-source, and default configs", () => {
@@ -152,6 +162,58 @@ test("beikeVerificationAction uses data-external-link without listing-link confl
   assert.match(html, /data-external-link/);
   assert.doesNotMatch(html, /listing-link/);
   assert.match(html, /data-beike-access="last_blocked"/);
+});
+
+test("Beike listing tests are available before expanding the login settings", () => {
+  const html = readFileSync(new URL("../../frontend/index.html", import.meta.url), "utf8");
+  const details = html.match(/(<details\b[^>]*\bid="cookieLoginDetails"[^>]*>)([\s\S]*?)<\/details>/i);
+  assert.ok(details, "the login settings should use a native disclosure");
+  assert.doesNotMatch(details[1], /\sopen(?:\s*=|[\s>])/i);
+  assert.match(details[2], /<summary\b/);
+  assert.match(details[2], /<textarea\b[^>]*\bid="cookieInput"/);
+  for (const id of ["btnTestCookie", "btnBeikeAccess"]) {
+    const button = new RegExp('<button\\b[^>]*\\bid="' + id + '"');
+    assert.match(html, button);
+    assert.doesNotMatch(details[2], button);
+  }
+});
+
+test("Beike results tell a first-time user which login failed and whether a check ran", () => {
+  const login = { status: "needs_cookie", ok: false, message: "AuthRequired: fixture" };
+  const guest = beikeCheckMessage({ ...login, attempted: true, session_mode: "guest" });
+  assert.match(guest, /访客/);
+  assert.match(guest, /贝壳要求登录/);
+  assert.doesNotMatch(guest, /上次|AuthRequired|Cookie/i);
+
+  const saved = beikeCheckMessage({ ...login, attempted: false, session_mode: "configured" });
+  assert.match(saved, /已保存登录信息/);
+  assert.match(saved, /上次/);
+  assert.match(saved, /未查询/);
+  assert.match(saved, /更新.*登录信息/);
+  assert.doesNotMatch(saved, /AuthRequired|Cookie/i);
+});
+
+test("Beike results report returned listings and distinguish an empty list from a failed request", () => {
+  const result = { attempted: true, ok: true, session_mode: "guest", message: "fixture" };
+  const listings = beikeCheckMessage({ ...result, status: "ok", fetched_count: 4 });
+  assert.match(listings, /4\s*套/);
+  const empty = beikeCheckMessage({ ...result, status: "empty", fetched_count: 0 });
+  assert.match(empty, /0\s*套/);
+  const error = beikeCheckMessage({ ...result, status: "error", ok: false, fetched_count: 0 });
+  assert.doesNotMatch(error, /0\s*套/);
+});
+
+test("Beike verification and cooldown results explain the next action without exposing server diagnostics", () => {
+  const cooldown = beikeCheckMessage({
+    status: "cooldown", attempted: false, ok: false, message: "SourceBlocked: fixture",
+    source_status: { telemetry: { by_source: { beike: { cooldown_remaining_secs: 61 } } } },
+  });
+  assert.match(cooldown, /2\s*分钟/);
+  assert.match(cooldown, /未查询/);
+  assert.doesNotMatch(cooldown, /SourceBlocked/);
+  const challenge = beikeCheckMessage({ status: "needs_verification", attempted: true, ok: false });
+  assert.match(challenge, /打开房源页/);
+  assert.doesNotMatch(challenge, /未查询|要求登录/);
 });
 
 test("getSnapshotSources deduplicates canonical sources and formats tooltips", () => {
@@ -280,6 +342,21 @@ test("tauriDispatch maps REST routes to exact Tauri commands and camelCase paylo
     mockInvoke
   );
   await tauriDispatch("/api/communities/7", { method: "DELETE" }, mockInvoke);
+  await tauriDispatch("/api/insights", {}, mockInvoke);
+  await tauriDispatch("/api/communities/42/insights", {}, mockInvoke);
+  await tauriDispatch("/api/alerts/config", {}, mockInvoke);
+  await tauriDispatch(
+    "/api/alerts/config",
+    { method: "POST", body: JSON.stringify({ min_net_yield_pct: 3.8, desktop_notify: false }) },
+    mockInvoke
+  );
+  await tauriDispatch("/api/alerts/test", { method: "POST", body: "{}" }, mockInvoke);
+  await tauriDispatch("/api/desktop/behavior", {}, mockInvoke);
+  await tauriDispatch(
+    "/api/desktop/behavior",
+    { method: "POST", body: JSON.stringify({ close_to_tray: true }) },
+    mockInvoke
+  );
 
   assert.deepEqual(calls, [
     { cmd: "get_overview", args: { days: 14 } },
@@ -300,8 +377,68 @@ test("tauriDispatch maps REST routes to exact Tauri commands and camelCase paylo
     { cmd: "export_data", args: { format: "csv", communityId: null, days: 365 } },
     { cmd: "update_community", args: { communityId: 7, fields: { enabled: false } } },
     { cmd: "delete_community", args: { communityId: 7 } },
+    { cmd: "get_market_insights", args: undefined },
+    { cmd: "get_community_insights", args: { communityId: 42 } },
+    { cmd: "get_alert_config", args: undefined },
+    { cmd: "update_alert_config", args: { payload: { min_net_yield_pct: 3.8, desktop_notify: false } } },
+    { cmd: "test_alert_delivery", args: undefined },
+    { cmd: "get_desktop_behavior", args: undefined },
+    { cmd: "update_desktop_behavior", args: { payload: { close_to_tray: true } } },
   ]);
 
   await assert.rejects(() => tauriDispatch("/api/does-not-exist", {}, mockInvoke), /未匹配的原生指令路由/);
   await assert.rejects(() => tauriDispatch("/api/overview", {}, null), /不可用/);
+});
+
+test("computeLeveragePreview computes DSCR, CoC, target buy price, and DSCR breakeven consistently", () => {
+  const res = computeLeveragePreview(
+    12000,
+    38,
+    90,
+    { disc: 5, vac: 0.5, hold: 12, tx: 3 },
+    { downPaymentPct: 20, mortgageRatePct: 3.05, loanYears: 30, targetNetYieldPct: 3.5 }
+  );
+  assert.ok(res);
+  assert.ok(res.monthlyMortgage > 3000);
+  assert.ok(res.monthlyNetRent > 2800);
+  assert.ok(res.dscr > 0.7 && res.dscr < 1.2);
+  const netCheck = computeNetYieldPreview(res.targetBuyUnit, 38, 5, 0.5, 12, 3);
+  assert.ok(Math.abs(netCheck.netYield - 3.5) < 1e-6);
+
+  const dscrCheck = computeLeveragePreview(
+    res.breakevenUnit,
+    38,
+    90,
+    { disc: 5, vac: 0.5, hold: 12, tx: 3 },
+    { downPaymentPct: 20, mortgageRatePct: 3.05, loanYears: 30, targetNetYieldPct: 3.5 }
+  );
+  assert.ok(Math.abs(dscrCheck.dscr - 1.0) < 1e-6);
+  assert.equal(computeLeveragePreview(0, 38, 90), null);
+  assert.equal(computeLeveragePreview(Number.POSITIVE_INFINITY, 38, 90), null);
+  const clampedMin = computeLeveragePreview(
+    12000,
+    38,
+    0,
+    { disc: 5, vac: 0.5, hold: 12, tx: 3 },
+    { downPaymentPct: 0, mortgageRatePct: 0, loanYears: 0, targetNetYieldPct: 0 }
+  );
+  assert.equal(clampedMin.area, 10);
+});
+
+test("listingTrackingKey, assetGradeClass, and score_desc sorting handle insights fields", () => {
+  assert.equal(
+    listingTrackingKey({ listing_type: "sale", source: "xingfuli_esf", source_listing_id: "xfl_s_99" }),
+    "sale:xingfuli:xfl_s_99"
+  );
+  assert.equal(assetGradeClass("A"), "grade-a");
+  assert.equal(assetGradeClass("B"), "grade-b");
+  assert.equal(assetGradeClass("C"), "grade-c");
+  assert.equal(assetGradeClass("D"), "grade-d");
+
+  const scored = [
+    { id: 1, insights_summary: { total_score: 61.5 } },
+    { id: 2, insights_summary: null },
+    { id: 3, insights_summary: { total_score: 84.2 } },
+  ];
+  assert.deepEqual(sortItems(scored, "score_desc").map((x) => x.id), [3, 1, 2]);
 });

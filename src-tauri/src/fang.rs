@@ -51,6 +51,10 @@ static RE_HOUSEHOLDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"房屋总数\s*(\d+户)").unwrap());
 static RE_PROP_FEE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"物业费\s*([0-9.]+元/㎡[·・]?月)").unwrap());
+static RE_PROP_RIGHTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"产权(?:年限|性质)[：:\s]*([^\s]{2,14})").unwrap());
+static RE_PLOT_RATIO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"容积率[：:\s]*([0-9.]+)").unwrap());
 static RE_ADDR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"地址[：:]\s*([^\s]{4,50})").unwrap());
 static RE_REGION: LazyLock<Regex> =
@@ -348,6 +352,12 @@ pub fn parse_fang_xiaoqu_detail(html: &str, newcode: &str, url: &str) -> Benchma
     }
     if let Some(c) = RE_PROP_FEE.captures(&text) {
         info.property_fee = c[1].to_string();
+    }
+    if let Some(c) = RE_PROP_RIGHTS.captures(&text) {
+        info.property_rights = c[1].to_string();
+    }
+    if let Some(c) = RE_PLOT_RATIO.captures(&text) {
+        info.plot_ratio = c[1].to_string();
     }
     if let Some(c) = RE_ADDR.captures(&text) {
         info.address = c[1].to_string();

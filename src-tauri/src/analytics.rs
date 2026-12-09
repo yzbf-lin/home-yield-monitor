@@ -1,3 +1,12 @@
+mod insights;
+
+pub use insights::{
+    compute_asset_assessment, compute_community_dynamics, compute_leverage_metrics,
+    compute_room_breakdown, AssetQualityProfile, BargainOpportunity, CommunityDynamics,
+    CompositeAssetScore, LeverageMetrics, LeverageParams, LiquidityMetrics, ListingDynamicMeta,
+    PriceCutEvent, PropertyRightsKind, RoomCohortRow, SampleConfidence, YieldDriver,
+};
+
 use crate::models::{
     canonical_source_id, source_display_name, BenchmarkInfo, Community, DailySnapshot,
     LianjiaSupplyInfo, ListingRecord,
@@ -81,7 +90,7 @@ pub(crate) fn norm_name(s: &str) -> String {
     s.replace(['·', '•', ' '], "").to_lowercase()
 }
 
-fn extract_bedroom_count(rooms: &str, title: &str) -> Option<i32> {
+pub(crate) fn extract_bedroom_count(rooms: &str, title: &str) -> Option<i32> {
     for src in [rooms, title] {
         if let Some(caps) = RE_ROOMS_NUM.captures(src) {
             if let Ok(n) = caps[1].parse::<i32>() {
