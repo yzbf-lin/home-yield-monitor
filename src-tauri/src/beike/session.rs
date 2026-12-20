@@ -45,17 +45,24 @@ fn https_parts(raw: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn validate_beike_cookie_header(raw: &str) -> Result<String, &'static str> {
     const INVALID: &str = "每行请填写一项“名称=值”，也可以粘贴名称和值两列。";
+    const RESPONSE_SETTINGS: &str = "这是网站写给浏览器的保存说明（Set-Cookie），不能用于应用登录。";
     if raw.trim().is_empty() {
         return Ok(String::new());
     }
     let mut pairs = Vec::new();
     for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if line.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("set-cookie:")) {
+            return Err(RESPONSE_SETTINGS);
+        }
         let line = if line.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("cookie:")) {
             &line[7..]
         } else {
             line
         };
         for item in line.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            if ["HttpOnly", "Secure", "Partitioned"].iter().any(|flag| item.eq_ignore_ascii_case(flag)) {
+                return Err(RESPONSE_SETTINGS);
+            }
             let (name, value) = item.split_once(['=', '\t']).ok_or(INVALID)?;
             let name = name.trim();
             let value = value.trim();
@@ -74,7 +81,18 @@ pub(crate) fn validate_beike_cookie_header(raw: &str) -> Result<String, &'static
     if pairs.is_empty() {
         return Err(INVALID);
     }
-    Ok(pairs.join("; "))
+    let header = pairs.join("; ");
+    // Pasting only the value of Set-Cookie drops the header label but retains its attributes.
+    let cookie = cookie_store::RawCookie::parse(header.as_str()).map_err(|_| INVALID)?;
+    if cookie.expires().is_some()
+        || cookie.max_age().is_some()
+        || cookie.domain().is_some_and(|host| host.contains('.') || host.eq_ignore_ascii_case("localhost"))
+        || cookie.path().is_some_and(|path| path.starts_with('/'))
+        || cookie.same_site().is_some()
+    {
+        return Err(RESPONSE_SETTINGS);
+    }
+    Ok(header)
 }
 
 pub(crate) fn safe_beike_listing_url(raw: &str) -> Option<String> {
@@ -545,6 +563,23 @@ mod tests {
         for invalid in ["=a", "Cookie:", "Set-Cookie: fixture=a; Path=/", "fixture=a\nHost: example.test", "fixture\ta\tmore", "alert(1)"] {
             assert!(validate_beike_cookie_header(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn response_cookie_values_without_labels_are_not_login_settings() {
+        let error = validate_beike_cookie_header("Set-Cookie: demo=one").unwrap_err();
+        for raw in [
+            "demo=one; Expires=Wed, 09-Dec-26 03:00:00 GMT; Max-Age=1800; Domain=.example.test; Path=/\\\r\nsecond=two; Domain=.example.test; Path=/",
+            "demo=one; eXpIrEs=Wed, 09 Dec 2026 03:00:00 GMT",
+            "demo=one; MAX-AGE=1800",
+            "demo=one\nDomain\t.example.test",
+            "demo=one; Path=/",
+            "demo=one; HttpOnly",
+            "demo=one; SameSite=Lax",
+        ] {
+            assert_eq!(validate_beike_cookie_header(raw), Err(error));
+        }
+        assert!(validate_beike_cookie_header("demo=Domain%3Dexample.test; next=Max-Age=1800").is_ok());
     }
 
     #[test]

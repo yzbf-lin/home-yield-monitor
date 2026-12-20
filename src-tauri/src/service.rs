@@ -9,6 +9,7 @@ pub use sync::{group_communities_for_streaming, SyncCoordinator};
 use crate::analytics::{
     compute_deltas, compute_net_yield, mean_of, median_of, round_digits,
 };
+use crate::beike::session::validate_beike_cookie_header;
 use crate::cities::resolve_city;
 use crate::config::{append_log, today_str, AppPaths};
 use crate::db::{Database, SyncRecoveryPolicy};
@@ -20,7 +21,7 @@ use input::{infer_search_keyword, CommunityPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const SETTING_DATA_SOURCE_CONFIG: &str = "data_source_config";
 const SETTING_SOURCE_TELEMETRY: &str = "source_health_telemetry";
@@ -37,6 +38,7 @@ pub struct HomeViewerService {
     pub(crate) paths: AppPaths,
     pub db: Database,
     pub sources: SourceManager,
+    beike_cookie_config_error: Mutex<Option<&'static str>>,
 }
 
 impl HomeViewerService {
@@ -48,7 +50,7 @@ impl HomeViewerService {
     pub fn from_db(db: Database, paths: AppPaths) -> Self {
         let http = Arc::new(PoliteHttpClient::new());
         let sources = SourceManager::new(http);
-        let svc = Self { paths, db, sources };
+        let svc = Self { paths, db, sources, beike_cookie_config_error: Mutex::new(None) };
         svc.load_persisted_telemetry();
         svc.load_persisted_cookies();
         svc
@@ -73,7 +75,13 @@ impl HomeViewerService {
 
     fn load_persisted_cookies(&self) {
         if let Ok(Some(raw)) = self.db.get_setting(SETTING_SOURCE_COOKIES) {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+            if let Ok(mut map) = serde_json::from_str::<HashMap<String, String>>(&raw) {
+                if let Some(header) = map.get_mut("beike") {
+                    let validated = validate_beike_cookie_header(header);
+                    *self.beike_cookie_config_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                        validated.as_ref().err().copied();
+                    *header = validated.unwrap_or_default();
+                }
                 self.sources.load_platform_cookies(&map);
             }
         }
@@ -174,7 +182,13 @@ impl HomeViewerService {
     pub(crate) fn get_source_config_status(&self) -> Value {
         self.refresh_telemetry_if_newer_in_db();
         let cfg = self.load_source_config();
-        let catalog = self.sources.catalog(&cfg);
+        let mut catalog = self.sources.catalog(&cfg);
+        let cookie_error = *self.beike_cookie_config_error.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(message) = cookie_error {
+            if let Some(entry) = catalog.iter_mut().find(|entry| entry["id"] == "beike") {
+                entry["cookie_config_error"] = json!(message);
+            }
+        }
         let telemetry = self.sources.telemetry.snapshot_summary_json();
         let alerts = self.sources.telemetry.recent_alerts(15);
         json!({
@@ -244,7 +258,7 @@ impl HomeViewerService {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let clean = if sid == "beike" {
-            crate::beike::session::validate_beike_cookie_header(raw_cookie)
+            validate_beike_cookie_header(raw_cookie)
                 .map_err(|msg| anyhow!("{msg}"))?
         } else {
             let mut s = raw_cookie.replace(['\r', '\n'], "").trim().to_string();
@@ -264,13 +278,19 @@ impl HomeViewerService {
             .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
             .unwrap_or_default();
 
-        if sid == "beike" {
+        let session_changed = if sid == "beike" {
             self.refresh_telemetry_if_newer_in_db();
             let previous = map.get(&sid).map(String::as_str).unwrap_or_default();
-            if crate::beike::session::validate_beike_cookie_header(previous).as_deref() == Ok(clean.as_str()) {
+            let previous = validate_beike_cookie_header(previous);
+            let legacy_guest = self.beike_cookie_config_error.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            if !legacy_guest && previous.as_deref() == Ok(clean.as_str()) {
                 return Ok(self.get_source_config_status());
             }
-        }
+            let active = if legacy_guest { "" } else { previous.as_deref().unwrap_or_default() };
+            active != clean
+        } else {
+            true
+        };
         if clean.is_empty() {
             map.remove(&sid);
         } else {
@@ -279,6 +299,13 @@ impl HomeViewerService {
         self.db
             .set_setting(SETTING_SOURCE_COOKIES, &serde_json::to_string(&map)?)?;
 
+        if sid == "beike" {
+            *self.beike_cookie_config_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if !session_changed {
+            // The ignored legacy header has been removed; the active session was already a guest.
+            return Ok(self.get_source_config_status());
+        }
         self.sources.set_platform_cookie(&sid, &clean);
         if sid == "beike" {
             self.sources.beike_login_setting_changed();
@@ -1355,17 +1382,63 @@ mod beike_cookie_edit_tests {
     use crate::beike::session::beike_captcha_error;
     use crate::http_client::HttpError;
 
-    #[test]
-    fn saving_a_beike_cookie_preserves_existing_gates_except_changed_login() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = AppPaths {
+    fn test_paths(dir: &tempfile::TempDir) -> AppPaths {
+        AppPaths {
             root_dir: dir.path().into(),
             data_dir: dir.path().into(),
             db_path: dir.path().join("test.db"),
             log_dir: dir.path().join("logs"),
             frontend_dir: dir.path().join("frontend"),
             exe_path: dir.path().join("test.exe"),
-        };
+        }
+    }
+
+    fn beike_entry(status: &Value) -> &Value {
+        status["sources"].as_array().unwrap().iter().find(|row| row["id"] == "beike").unwrap()
+    }
+
+    #[test]
+    fn legacy_response_cookie_is_ignored_until_replaced_or_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(&dir);
+        let open = || HomeViewerService::new(paths.clone()).unwrap();
+        let saved = json!({"beike":"fixture=old; Path=/; SameSite=Lax", "fang":"other=fixture"}).to_string();
+        let seed = || Database::open(&paths.db_path).unwrap().set_setting(SETTING_SOURCE_COOKIES, &saved).unwrap();
+
+        seed();
+        let svc = open();
+        let status = svc.get_source_config_status();
+        let entry = beike_entry(&status);
+        assert_eq!(entry["cookie_configured"], false);
+        assert_eq!(entry["cookie_len"], 0);
+        assert_eq!(
+            entry["cookie_config_error"],
+            validate_beike_cookie_header("fixture=old; Path=/; SameSite=Lax").unwrap_err(),
+        );
+        assert!(!status.to_string().contains("fixture=old"));
+        assert_eq!(svc.beike_session_mode(), "guest");
+        assert_eq!(svc.db.get_setting(SETTING_SOURCE_COOKIES).unwrap().as_deref(), Some(saved.as_str()));
+        svc.sources.telemetry.record_error("beike", &HttpError::AuthRequired("login".into()), 1);
+        let status = svc.update_source_cookie(&json!({"source_id":"beike", "cookie":""})).unwrap();
+        assert!(beike_entry(&status).get("cookie_config_error").is_none());
+        assert_eq!(svc.sources.telemetry.get_entry_json("beike")["state"], "needs_cookie");
+        let cleared: Value = serde_json::from_str(&svc.db.get_setting(SETTING_SOURCE_COOKIES).unwrap().unwrap()).unwrap();
+        assert_eq!(cleared, json!({"fang":"other=fixture"}));
+        assert_eq!(open().beike_session_mode(), "guest");
+
+        seed();
+        let svc = open();
+        let status = svc.update_source_cookie(&json!({"source_id":"beike", "cookie":"fixture=new"})).unwrap();
+        assert!(beike_entry(&status).get("cookie_config_error").is_none());
+        let restored = open();
+        assert_eq!(restored.beike_session_mode(), "configured");
+        assert!(restored.sources.has_platform_cookie("fang"));
+    }
+
+    #[test]
+    fn saving_a_beike_cookie_preserves_existing_gates_except_changed_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(&dir);
         let open =
             || HomeViewerService::from_db(Database::open(&paths.db_path).unwrap(), paths.clone());
         let svc = open();

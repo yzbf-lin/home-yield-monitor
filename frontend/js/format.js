@@ -1,4 +1,4 @@
-export const APP_VERSION_FALLBACK = "0.3.0";
+export const APP_VERSION_FALLBACK = "0.3.1";
 
 export const THEME_PALETTES = [
   {

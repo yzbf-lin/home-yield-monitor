@@ -471,6 +471,7 @@ function syncCookieEditorPanel() {
   }
   if ($("btnOpenCookieLogin")) $("btnOpenCookieLogin").textContent = isBeike ? "打开贝壳官网 ↗" : "打开官网登录页 ↗";
   const needsLogin = meta && (meta.health === "needs_cookie" || meta.cookie_required);
+  const savedError = isBeike && meta?.cookie_config_error;
   if (testBtn) {
     testBtn.disabled = Boolean(cookieTestSource || (sid === "beike" && beikeAccessCheck?.pending));
     testBtn.textContent = cookieTestSource ? "验证中…" : sid === "beike" ? "测试二手房访问" : "验证当前 Cookie";
@@ -478,16 +479,19 @@ function syncCookieEditorPanel() {
   if (help) {
     help.textContent =
       isBeike
-        ? "已有登录信息可以一次粘贴多行。每行写“名称=值”，或直接粘贴名称和值两列。只保存在本机。"
+        ? "每行填一项“名称=值”，也支持名称和值两列。带有域名（Domain）或到期时间（Expires）的整行内容是网站给浏览器的保存说明。"
         : "Cookie 保存在本机 data/home_viewer.db。站点要求重新登录时，请更新已保存的 Cookie。";
   }
   if (pill) {
-    if (meta && meta.cookie_configured) {
+    if (savedError) {
+      pill.className = "tag-pill tag-warn";
+      pill.textContent = "已忽略上次保存的内容";
+    } else if (meta && meta.cookie_configured) {
       if (meta.health === "needs_cookie") {
         pill.className = "tag-pill tag-warn";
         pill.textContent = isBeike ? "请更新登录信息" : "已配置 · 可能过期";
       } else {
-        pill.className = "tag-pill tag-ok";
+        pill.className = isBeike ? "tag-pill tag-muted" : "tag-pill tag-ok";
         pill.textContent = isBeike ? "已保存登录信息" : "已配置本机 Cookie";
       }
     } else if (needsLogin) {
@@ -500,7 +504,7 @@ function syncCookieEditorPanel() {
   }
   if (prev) {
     prev.textContent = isBeike
-      ? needsLogin ? "浏览器里的登录只对浏览器生效。" : ""
+      ? savedError || (needsLogin ? "浏览器里的登录只对浏览器生效。" : "")
       : meta && meta.cookie_configured
         ? `已保存摘要：${meta.cookie_preview || "***"}（${meta.cookie_len || 0} 字符）`
         : needsLogin
@@ -508,7 +512,7 @@ function syncCookieEditorPanel() {
           : "当前使用公开匿名访问。粘贴登录后 Cookie 可提升批量配额";
   }
   if (clearBtn) {
-    clearBtn.disabled = !(meta && meta.cookie_configured);
+    clearBtn.disabled = !meta?.cookie_configured && !savedError;
   }
   renderBeikeAccessCheck();
 }
@@ -537,8 +541,10 @@ async function handleSaveCookie() {
     applySourceStatusUpdate(st);
     if (resEl && getSelectedCookieSource() === sid) {
       resEl.dataset.testSource = sid;
-      resEl.className = "cookie-result is-ok";
-      resEl.textContent = sid === "beike" ? "已保存，请再测试一次二手房或整租。" : "已保存，请点击「验证当前 Cookie」。";
+      resEl.className = sid === "beike" ? "cookie-result" : "cookie-result is-ok";
+      resEl.textContent = sid === "beike"
+        ? "登录信息已保存在本机。请点上方的房源测试按钮，确认应用能否读到房源。"
+        : "已保存，请点击「验证当前 Cookie」。";
     }
     showToast(`已保存${SOURCE_LABELS[sid] || sid}登录信息`);
   } catch (err) {
@@ -547,9 +553,11 @@ async function handleSaveCookie() {
     if (resEl && getSelectedCookieSource() === sid) {
       resEl.dataset.testSource = sid;
       resEl.className = "cookie-result is-err";
-      resEl.textContent = `保存失败：${err.message}`;
+      resEl.textContent = sid === "beike"
+        ? `登录信息未保存。${err.message} 也可以点「打开贝壳官网」在浏览器里看房。`
+        : `保存失败：${err.message}`;
     }
-    showToast(`保存失败：${err.message}`);
+    showToast(sid === "beike" ? "贝壳登录信息未保存。" : `保存失败：${err.message}`);
   } finally {
     btn.disabled = false;
     btn.textContent = "保存登录信息";
