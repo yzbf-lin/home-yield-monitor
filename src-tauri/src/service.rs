@@ -407,6 +407,12 @@ impl HomeViewerService {
                 tx_cost_pct: apt.tx_cost_pct,
                 enabled: true,
                 notes: "福建省福州市高新区中海寰宇天下 SOHO 单身公寓 / 1室单层出租口径（≤65㎡，1室）".to_string(),
+                latitude: None,
+                longitude: None,
+                geo_source: String::new(),
+                geo_address: String::new(),
+                geo_bizcircle: String::new(),
+                geo_updated_at: String::new(),
                 created_at: String::new(),
                 updated_at: String::new(),
             },
@@ -435,6 +441,12 @@ impl HomeViewerService {
                 tx_cost_pct: apt.tx_cost_pct,
                 enabled: true,
                 notes: "中海寰宇天下 5米挑高复式 LOFT 两房整租口径（≤65㎡，2室），与1室单层分开测算避免混算失真".to_string(),
+                latitude: None,
+                longitude: None,
+                geo_source: String::new(),
+                geo_address: String::new(),
+                geo_bizcircle: String::new(),
+                geo_updated_at: String::new(),
                 created_at: String::new(),
                 updated_at: String::new(),
             },
@@ -463,6 +475,12 @@ impl HomeViewerService {
                 tx_cost_pct: res.tx_cost_pct,
                 enabled: true,
                 notes: "同小区70年普通住宅板块对照（66-165㎡两至四房），便于对比公寓与住宅租售比差异".to_string(),
+                latitude: None,
+                longitude: None,
+                geo_source: String::new(),
+                geo_address: String::new(),
+                geo_bizcircle: String::new(),
+                geo_updated_at: String::new(),
                 created_at: String::new(),
                 updated_at: String::new(),
             },
@@ -901,7 +919,7 @@ impl HomeViewerService {
                 .sources
                 .search_fang_communities(&city_info.fang_code, &eff_search)
             {
-                if let Some(top) = found.first() {
+                if let Some(top) = input::select_fang_candidate(&found, &display_name, &eff_match) {
                     if eff_newcode.is_empty() {
                         eff_newcode = top
                             .get("newcode")
@@ -981,6 +999,12 @@ impl HomeViewerService {
             tx_cost_pct: input.tx_cost_pct.unwrap_or(cost_defaults.tx_cost_pct),
             enabled: true,
             notes: input.notes.trim().to_string(),
+            latitude: None,
+            longitude: None,
+            geo_source: String::new(),
+            geo_address: String::new(),
+            geo_bizcircle: String::new(),
+            geo_updated_at: String::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };

@@ -83,6 +83,23 @@ impl HomeViewerService {
         }
 
         let saved = self.db.save_snapshot(snap, &stored_listings)?;
+        if let Some(ref bm) = assembled.benchmark {
+            let allow_coord = comm.geo_source != "manual";
+            let (lat, lng, src) = if allow_coord && bm.latitude.is_some() && bm.longitude.is_some() {
+                (
+                    bm.latitude,
+                    bm.longitude,
+                    if bm.source.is_empty() { "xingfuli" } else { bm.source.as_str() },
+                )
+            } else {
+                (None, None, "")
+            };
+            let addr = if comm.geo_address.is_empty() { bm.address.as_str() } else { "" };
+            let biz = if comm.geo_bizcircle.is_empty() { bm.bizcircle.as_str() } else { "" };
+            if lat.is_some() || !addr.is_empty() || !biz.is_empty() {
+                let _ = self.db.update_community_geo(cid, lat, lng, src, addr, biz);
+            }
+        }
         Ok(json!({
             "community_id": cid,
             "display_name": comm.display_name,

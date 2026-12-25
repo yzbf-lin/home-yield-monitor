@@ -309,6 +309,21 @@ impl SourceManager {
         }
     }
 
+    pub(crate) fn fetch_xingfuli_benchmark_by_url(
+        &self,
+        url: &str,
+    ) -> Result<Option<crate::models::BenchmarkInfo>, HttpError> {
+        self.xingfuli.fetch_benchmark_by_url(url)
+    }
+
+    pub(crate) fn fetch_xingfuli_benchmark(
+        &self,
+        city_code: &str,
+        keyword: &str,
+    ) -> Result<Option<crate::models::BenchmarkInfo>, HttpError> {
+        self.xingfuli.fetch_benchmark(city_code, keyword)
+    }
+
     pub fn set_platform_cookie(&self, platform_id: &str, cookie: &str) {
         if platform_id == "beike" {
             self.beike.set_cookie(cookie);

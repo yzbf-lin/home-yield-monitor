@@ -13,9 +13,12 @@ import {
   escapeHtml,
   formatBytes,
   parseKeywordList,
+  candidateSearchFields,
   activeSourcesForStrategy,
   renderSourceBadge,
   getSnapshotSources,
+  snapshotSummary,
+  syncCompletionMessage,
   renderSourceListBadges,
   renderSnapshotSourceBadges,
   normalizeListingUrl,
@@ -88,6 +91,17 @@ import {
   initDesktopTitlebar,
   bindThemeEvents,
 } from "./js/chrome.js";
+import {
+  renderCityMapView,
+  renderDetailLocationCard,
+  openCommunityOnMap,
+  openDistrictOnMap,
+  redrawMapsForTheme,
+  clearRenderedMapTiles,
+  syncGeocodeStateFromOverview,
+  cancelManualPinPick,
+  bindMapEvents,
+} from "./js/map.js";
 
 function renderDesktopModal(st) {
   const nativeTauri = isTauriApp();
@@ -344,7 +358,14 @@ function renderDistrictChips() {
       state.selectedDistrict = btn.dataset.dist;
       renderDistrictChips();
       renderSidebar();
-      if (state.viewMode !== "detail") renderOverviewPanorama();
+      if (state.viewMode === "map") {
+        renderCityMapView({
+          refit: state.selectedDistrict === "ALL",
+          focusDistrict: state.selectedDistrict === "ALL" ? null : state.selectedDistrict,
+        });
+      } else if (state.viewMode !== "detail") {
+        renderOverviewPanorama();
+      }
       updateTitlebarContext();
     });
   });
@@ -558,6 +579,7 @@ function renderDistrictComparisonPanel(ov, summary) {
         <td>${topCell}</td>
         <td>
           <div class="dist-row-actions">
+            <button type="button" class="btn btn-glass btn-xs" data-map-city="${escapeHtml(d.city)}" data-map-dist="${escapeHtml(d.district)}" title="在城市版图中查看该区域">地图</button>
             <button type="button" class="btn btn-glass btn-xs" data-expand-dist="${escapeHtml(d.district)}" title="拉取该区热门小区 Top N 扩容">扩容</button>
             <button type="button" class="btn btn-ghost btn-xs" data-sync-dist="${escapeHtml(d.district)}" title="仅采集更新该区域小区">更新本区</button>
           </div>
@@ -568,6 +590,9 @@ function renderDistrictComparisonPanel(ov, summary) {
 
   $("districtSummaryTbody").querySelectorAll("[data-open-cid]").forEach((btn) => {
     btn.addEventListener("click", () => selectCommunity(Number(btn.dataset.openCid)));
+  });
+  $("districtSummaryTbody").querySelectorAll("[data-map-dist]").forEach((btn) => {
+    btn.addEventListener("click", () => openDistrictOnMap(btn.dataset.mapCity, btn.dataset.mapDist));
   });
   $("districtSummaryTbody").querySelectorAll("[data-expand-dist]").forEach((btn) => {
     btn.addEventListener("click", () => openAddModal("expand", btn.dataset.expandDist, true));
@@ -603,7 +628,7 @@ function renderLeaderboardPanel(scopedItems, distFilter) {
       const c = it.community;
       const s = it.latest || {};
       const ins = it.insights_summary || {};
-      const samples = s.sale_count_valid != null ? `${s.sale_count_valid}/${s.rent_count_valid}` : "未采集";
+      const samples = it.latest ? `${s.sale_count_valid ?? 0}/${s.rent_count_valid ?? 0}` : "未采集";
       const srcHtml = renderSnapshotSourceBadges(s, true) || '<span style="color:var(--ink-muted)">—</span>';
       const gradeHtml = ins.grade
         ? `<span class="grade-pill ${assetGradeClass(ins.grade)}" title="收益${fmt(ins.yield_score, 1)} · 流动${fmt(ins.liquidity_score, 1)} · 质地${fmt(ins.durability_score, 1)}">${escapeHtml(ins.grade)} ${fmt(ins.total_score, 0)}</span>`
@@ -621,7 +646,17 @@ function renderLeaderboardPanel(scopedItems, distFilter) {
       return `<tr class="lb-row" data-cid="${c.id}">
         <td class="num-col" style="color:var(--ink-muted)">${idx + 1}</td>
         <td><span class="tag-pill tag-muted">${escapeHtml(c.district || c.city)}</span></td>
-        <td><strong>${escapeHtml(c.display_name)}</strong></td>
+        <td>
+          <div class="lb-name-cell">
+            <strong>${escapeHtml(c.display_name)}</strong>
+            <button type="button" class="inline-map-pin-btn" data-lb-map-cid="${c.id}" title="在城市地图中定位此小区" aria-label="在城市地图中定位">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 14s4.2-3.6 4.2-7.1a4.2 4.2 0 1 0-8.4 0C3.8 10.4 8 14 8 14Z" />
+                <circle cx="8" cy="6.8" r="1.5" />
+              </svg>
+            </button>
+          </div>
+        </td>
         <td class="num-col">${gradeHtml}</td>
         <td>${srcHtml}</td>
         <td class="num-col" style="color:var(--accent);font-weight:700">${fmt(s.annual_yield_pct, 2, "%")}</td>
@@ -636,6 +671,12 @@ function renderLeaderboardPanel(scopedItems, distFilter) {
 
   $("leaderboardTbody").querySelectorAll(".lb-row").forEach((tr) => {
     tr.addEventListener("click", () => selectCommunity(Number(tr.dataset.cid)));
+  });
+  $("leaderboardTbody").querySelectorAll("[data-lb-map-cid]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openCommunityOnMap(Number(btn.dataset.lbMapCid));
+    });
   });
 }
 
@@ -655,6 +696,8 @@ function applyDetailSubTab(tabName) {
   if (state.detailTab === "netlab") {
     renderNetWaterfall();
     renderLeveragePreview();
+  } else if (state.detailTab === "trend") {
+    renderDetailLocationCard();
   }
   updateAllGliders();
 }
@@ -703,12 +746,18 @@ function applyViewMode(animate = false) {
   $("overviewContent").classList.toggle("hidden", mode !== "overview");
   $("districtsContent").classList.toggle("hidden", mode !== "districts");
   $("leaderboardContent").classList.toggle("hidden", mode !== "leaderboard");
+  if ($("mapContent")) $("mapContent").classList.toggle("hidden", mode !== "map");
   if ($("settingsContent")) $("settingsContent").classList.toggle("hidden", mode !== "settings");
 
   if (mode === "detail") {
     renderDetailHeaderAndMetrics();
     applyDetailSubTab(state.detailTab);
     if (animate) retriggerReveal($("detailContent"));
+  } else if (mode === "map") {
+    $("emptyState").classList.add("hidden");
+    $("detailContent").classList.add("hidden");
+    renderCityMapView({ refit: false });
+    if (animate && $("mapContent")) retriggerReveal($("mapContent"));
   } else if (mode === "settings") {
     $("emptyState").classList.add("hidden");
     $("detailContent").classList.add("hidden");
@@ -761,7 +810,7 @@ function renderSidebar() {
       const s = it.latest;
       const active = state.viewMode === "detail" && c.id === state.selectedId ? "active" : "";
       const paused = c.enabled ? "" : "paused";
-      const y = s && s.annual_yield_pct !== null ? fmt(s.annual_yield_pct, 2, "%") : "未采集";
+      const { yieldLabel, priceLine } = snapshotSummary(s);
       const yCls = s && s.annual_yield_pct >= 3.0 ? "" : "low";
       const netStr =
         s && s.net_annual_yield_pct !== null && s.net_annual_yield_pct !== undefined
@@ -774,17 +823,20 @@ function renderSidebar() {
         c.min_area || c.max_area
           ? `${c.min_area || 0}-${c.max_area || "∞"}㎡`
           : SEGMENT_LABELS[c.property_segment] || "全部";
-      const priceLine =
-        s && s.sale_unit_median
-          ? `售 ${fmt(s.sale_unit_median, 0)} / 租 ${fmt(s.rent_unit_median, 1)}`
-          : "点击后可立即采集";
-
       const srcBadges = renderSnapshotSourceBadges(s, true);
 
-      return `<button type="button" class="watch-item ${active} ${paused}" data-cid="${c.id}">
+      return `<div role="button" tabindex="0" class="watch-item ${active} ${paused}" data-cid="${c.id}">
         <div class="watch-top">
           <span class="watch-name">${escapeHtml(c.display_name)}</span>
-          <span class="watch-yield tabular ${yCls}">${y}</span>
+          <div class="watch-top-right">
+            <button type="button" class="inline-map-pin-btn watch-map-btn" data-watch-map-cid="${c.id}" title="在城市地图中定位此小区" aria-label="在城市地图中定位">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 14s4.2-3.6 4.2-7.1a4.2 4.2 0 1 0-8.4 0C3.8 10.4 8 14 8 14Z" />
+                <circle cx="8" cy="6.8" r="1.5" />
+              </svg>
+            </button>
+            <span class="watch-yield tabular ${yCls}">${yieldLabel}</span>
+          </div>
         </div>
         <div class="watch-loc">
           <span>${escapeHtml(c.district || c.city)} · ${escapeHtml(areaStr)}${escapeHtml(roomStr)}</span>
@@ -797,12 +849,33 @@ function renderSidebar() {
           </div>
           ${renderSparklineSvg(it.history_points)}
         </div>
-      </button>`;
+      </div>`;
     })
     .join("");
 
-  container.querySelectorAll(".watch-item").forEach((btn) => {
-    btn.addEventListener("click", () => selectCommunity(Number(btn.dataset.cid)));
+  container.querySelectorAll(".watch-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      const cid = Number(el.dataset.cid);
+      if (state.viewMode === "map") {
+        openCommunityOnMap(cid);
+      } else {
+        selectCommunity(cid);
+      }
+    });
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        const cid = Number(el.dataset.cid);
+        if (state.viewMode === "map") openCommunityOnMap(cid);
+        else selectCommunity(cid);
+      }
+    });
+  });
+  container.querySelectorAll("[data-watch-map-cid]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openCommunityOnMap(Number(btn.dataset.watchMapCid));
+    });
   });
 }
 
@@ -967,6 +1040,8 @@ function renderBenchmarkTab() {
     ["产权 / 物业费", [bm.property_rights, bm.property_fee].filter(Boolean).join(" · ") || "—"],
     ["小区地址", bm.address || lj.region || "—"],
   ];
+  const { mismatchNote } = snapshotSummary(snap);
+  if (mismatchNote) cards.unshift(["房源筛选", mismatchNote]);
 
   const breakdown = meta.source_breakdown || {};
   const bKeys = Object.keys(breakdown);
@@ -1173,6 +1248,7 @@ function renderDetailHeaderAndMetrics() {
   renderDelta("mRentDelta", d.rent_unit_pct, "%");
   renderRuler(s && s.annual_yield_pct, s && s.net_annual_yield_pct, s && s.price_to_monthly_rent);
   renderNetWaterfall();
+  renderDetailLocationCard();
   updateTitlebarContext();
 }
 
@@ -1239,6 +1315,7 @@ async function refreshOverview(keepSelection = true) {
     lastKnownSyncRunId = Math.max(lastKnownSyncRunId, Number(ov.last_run.id));
   }
   updateSyncBanner(ov.sync_state);
+  syncGeocodeStateFromOverview(ov.geocode_state);
   syncCloseButtonHint(Boolean(ov.desktop_behavior && ov.desktop_behavior.close_to_tray));
   refreshMarketInsights();
 }
@@ -1312,13 +1389,13 @@ function updateSyncBanner(syncState) {
   if (running) {
     $("syncBannerText").textContent = syncState.phase || syncState.message || "正在分平台串行采集公开房源数据…";
     renderSyncPlatformProgress(syncState);
-    startSyncPolling(Number(syncState.saved_count || 0));
+    startSyncPolling(Number(syncState.saved_count || 0), syncState.external);
   } else if (syncState) {
     renderSyncPlatformProgress(syncState);
   }
 }
 
-function startSyncPolling(initialSaved = 0) {
+function startSyncPolling(initialSaved = 0, external = false) {
   if (state.syncPollTimer) return;
   let lastSavedCount = Number(initialSaved || 0);
   state.syncPollTimer = setInterval(async () => {
@@ -1335,8 +1412,7 @@ function startSyncPolling(initialSaved = 0) {
         $("btnSyncOne").disabled = false;
         renderSyncPlatformProgress(st);
         await refreshOverview(true);
-        if (st.last_error) showToast(`采集出现异常：${st.last_error}`);
-        else showToast("今日房源与毛/净租售比数据已更新");
+        showToast(external ? "后台采集已结束" : syncCompletionMessage(st));
       } else {
         $("syncBannerText").textContent = st.phase || st.message || "正在分平台串行采集公开房源数据…";
         renderSyncPlatformProgress(st);
@@ -1434,11 +1510,12 @@ async function handleLiveSearch() {
     box.querySelectorAll("button.cand-item").forEach((btn) => {
       btn.addEventListener("click", () => {
         const c = cands[Number(btn.dataset.cidx)];
+        const fields = candidateSearchFields(c);
         $("fDisplayName").value = c.name;
         $("fDistrict").value = c.district || "";
-        $("fSearchKeyword").value = c.matched_query || c.name;
+        $("fSearchKeyword").value = fields.search_keyword;
         $("fMatchKeywords").value = c.name;
-        $("fNewcode").value = c.fang_newcode || "";
+        $("fNewcode").value = fields.fang_newcode;
         showToast(`已填入「${c.name}」（来源：${c.source_label || SOURCE_LABELS[c.source] || "未知"}）`);
       });
     });
@@ -1559,8 +1636,7 @@ async function handleSubmitExpand() {
     return {
       display_name: c.name,
       district: district || c.district || "",
-      search_keyword: c.name,
-      fang_newcode: c.fang_newcode || "",
+      ...candidateSearchFields(c),
       property_segment: segment,
       notes,
     };
@@ -1960,11 +2036,46 @@ function renderAppUpdateCard() {
   renderSettingsAboutInfo(st);
 }
 
+async function refreshMapTileCacheStats(silent = true) {
+  const el = $("setTileCacheSummary");
+  if (!el) return;
+  try {
+    const st = await api("/api/geo/tile-cache");
+    const cnt = Number(st.tile_count || 0);
+    const sz = formatBytes(st.total_bytes || 0);
+    const streetCnt = Number(st.by_layer?.street?.count || 0);
+    const satCnt = Number(st.by_layer?.satellite?.count || 0);
+    el.textContent =
+      cnt > 0
+        ? `已本地缓存 ${cnt} 张瓦片（${sz}，街道 ${streetCnt} · 卫星 ${satCnt}），离线直接复用`
+        : "尚未缓存瓦片：切换到「街道地图」或「卫星影像」浏览后将自动本地落盘";
+    if (st.cache_dir) el.title = `缓存目录：${st.cache_dir}`;
+    if ($("btnClearTileCache")) $("btnClearTileCache").disabled = cnt === 0;
+  } catch (err) {
+    if (!silent) showToast(`读取瓦片缓存状态失败：${err.message}`);
+  }
+}
+
+async function handleClearMapTileCache() {
+  const btn = $("btnClearTileCache");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/geo/tile-cache/clear", { method: "POST", body: "{}" });
+    clearRenderedMapTiles();
+    await refreshMapTileCacheStats(true);
+    showToast(`已清空本地地图瓦片缓存（释放 ${formatBytes(res.cleared_bytes || 0)}，共 ${res.cleared_tiles || 0} 张）`);
+  } catch (err) {
+    showToast(`清空瓦片缓存失败：${err.message}`);
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderSettingsView() {
   syncSettingsAppearanceUI();
   renderSettingsHubSummaries();
   renderAppUpdateCard();
   renderAlertSettingsForm();
+  refreshMapTileCacheStats(true);
   probeBackgroundSync(true);
 }
 
@@ -2090,6 +2201,7 @@ function bindEvents() {
   $("sidebarFilter").addEventListener("input", () => {
     renderSidebar();
     if (state.viewMode === "leaderboard") renderOverviewPanorama();
+    else if (state.viewMode === "map") renderCityMapView({ refit: false });
   });
   $("sidebarSort").addEventListener("change", (ev) => {
     state.sidebarSort = ev.target.value;
@@ -2260,6 +2372,12 @@ function bindEvents() {
       showToast(`刷新失败：${err.message}`);
     }
   });
+
+  if ($("btnLocateOnMap")) {
+    $("btnLocateOnMap").addEventListener("click", () => {
+      if (state.selectedId) openCommunityOnMap(state.selectedId);
+    });
+  }
 
   $("btnOpenAdd").addEventListener("click", () => openAddModal("single"));
   if ($("btnRefreshMarketHistory")) {
@@ -2453,7 +2571,18 @@ function bindEvents() {
     onRefreshOverview: refreshOverview,
   });
 
-  bindThemeEvents({ onThemeChange: syncSettingsAppearanceUI });
+  bindMapEvents({
+    onSelectCommunity: selectCommunity,
+    onRefreshOverview: refreshOverview,
+    onSwitchToMap: () => switchWorkspaceView("map", true),
+  });
+
+  bindThemeEvents({
+    onThemeChange: () => {
+      syncSettingsAppearanceUI();
+      redrawMapsForTheme();
+    },
+  });
 
   const openSettingsToggle = () => {
     if (state.viewMode === "settings") {
@@ -2505,6 +2634,12 @@ function bindEvents() {
   }
   if ($("btnSettingsOpenSchedule")) $("btnSettingsOpenSchedule").addEventListener("click", openScheduleModal);
   if ($("btnSettingsOpenDesktop")) $("btnSettingsOpenDesktop").addEventListener("click", openDesktopModal);
+  if ($("btnRefreshTileCache")) {
+    $("btnRefreshTileCache").addEventListener("click", () => refreshMapTileCacheStats(false));
+  }
+  if ($("btnClearTileCache")) {
+    $("btnClearTileCache").addEventListener("click", handleClearMapTileCache);
+  }
   if ($("chkCloseToTray")) $("chkCloseToTray").addEventListener("change", handleToggleCloseToTray);
   if ($("btnHideToTrayNow")) {
     $("btnHideToTrayNow").addEventListener("click", () => {
@@ -2620,6 +2755,7 @@ function bindEvents() {
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
+      cancelManualPinPick();
       MODAL_IDS.forEach((id) => closeModal(id));
       return;
     }
@@ -2662,6 +2798,11 @@ function bindEvents() {
       if (!ev.shiftKey && keyLower === "4" && !anyModalOpen()) {
         ev.preventDefault();
         switchWorkspaceView("detail", true);
+        return;
+      }
+      if (!ev.shiftKey && keyLower === "5" && !anyModalOpen()) {
+        ev.preventDefault();
+        switchWorkspaceView("map", true);
         return;
       }
       if (!ev.shiftKey && keyLower === "n" && !anyModalOpen()) {
@@ -2710,7 +2851,12 @@ function bindEvents() {
 }
 
 async function init() {
-  initTheme({ onThemeChange: syncSettingsAppearanceUI });
+  initTheme({
+    onThemeChange: () => {
+      syncSettingsAppearanceUI();
+      redrawMapsForTheme();
+    },
+  });
   initDesktopTitlebar();
   bindEvents();
   window.addEventListener("focus", () => {

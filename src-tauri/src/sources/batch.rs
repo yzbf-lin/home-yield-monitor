@@ -120,6 +120,51 @@ fn sale_area_key(src_id: &str, min_area: Option<f64>, max_area: Option<f64>) -> 
     }
 }
 
+fn source_keyword<'a>(src_id: &str, comm: &'a Community) -> &'a str {
+    // Older selections saved the search prefix even when the user chose a specific
+    // neighborhood. Xingfuli only fetches the first two suggestions for a query.
+    let query = comm.search_keyword.trim();
+    if matches!(src_id, "xingfuli" | "lianjia_beike") && !query.is_empty() {
+        if let [name] = comm.match_keywords.as_slice() {
+            let name = name.trim();
+            if name == comm.display_name.trim() && name.starts_with(query) {
+                return name;
+            }
+        }
+    }
+    &comm.search_keyword
+}
+
+fn sale_task_key(src_id: &str, comm: &Community) -> SaleTaskKey {
+    (
+        src_id.into(),
+        comm.city_code.clone(),
+        source_keyword(src_id, comm).into(),
+        sale_area_key(src_id, comm.min_area, comm.max_area),
+    )
+}
+
+fn rent_task_key(src_id: &str, comm: &Community) -> RentTaskKey {
+    (
+        src_id.into(),
+        comm.city_code.clone(),
+        source_keyword(src_id, comm).into(),
+    )
+}
+
+fn lianjia_task_key(comm: &Community) -> LianjiaTaskKey {
+    (comm.city_code.clone(), source_keyword("lianjia_beike", comm).into())
+}
+
+fn benchmark_task_key(src_id: &str, comm: &Community) -> BenchmarkTaskKey {
+    (
+        src_id.into(),
+        comm.city_code.clone(),
+        comm.fang_newcode.clone(),
+        source_keyword(src_id, comm).into(),
+    )
+}
+
 fn count_matched_eligible(
     listings: &[ListingRecord],
     community: &Community,
@@ -678,12 +723,7 @@ impl SourceManager {
             for (comm, cp) in communities.iter().zip(plans.iter()) {
                 let wave0_srcs: &[String] = &cp.plan[..cp.plan.len().min(cp.wave0_n)];
                 for src_id in wave0_srcs {
-                    let key = (
-                        src_id.clone(),
-                        comm.city_code.clone(),
-                        comm.search_keyword.clone(),
-                        sale_area_key(src_id, comm.min_area, comm.max_area),
-                    );
+                    let key = sale_task_key(src_id, comm);
                     if seen_sale.insert(key.clone()) {
                         queues
                             .entry(src_id.clone())
@@ -699,11 +739,7 @@ impl SourceManager {
                 }
 
                 for src_id in wave0_srcs {
-                    let key = (
-                        src_id.clone(),
-                        comm.city_code.clone(),
-                        comm.search_keyword.clone(),
-                    );
+                    let key = rent_task_key(src_id, comm);
                     if seen_rent.insert(key.clone()) {
                         queues
                             .entry(src_id.clone())
@@ -718,12 +754,7 @@ impl SourceManager {
 
                 if let Some(bm_src) = cp.plan.first() {
                     if !(bm_src == "fang" && comm.fang_newcode.is_empty()) {
-                        let key = (
-                            bm_src.clone(),
-                            comm.city_code.clone(),
-                            comm.fang_newcode.clone(),
-                            comm.search_keyword.clone(),
-                        );
+                        let key = benchmark_task_key(bm_src, comm);
                         if seen_bm.insert(key.clone()) {
                             queues
                                 .entry(bm_src.clone())
@@ -737,7 +768,7 @@ impl SourceManager {
                     }
                 }
 
-                let lj_key = (comm.city_code.clone(), comm.search_keyword.clone());
+                let lj_key = lianjia_task_key(comm);
                 if cp
                     .city_info
                     .as_ref()
@@ -788,12 +819,7 @@ impl SourceManager {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
                     for prev_src in &cp.plan[..wave_idx] {
-                        let k = (
-                            prev_src.clone(),
-                            comm.city_code.clone(),
-                            comm.search_keyword.clone(),
-                            sale_area_key(prev_src, comm.min_area, comm.max_area),
-                        );
+                        let k = sale_task_key(prev_src, comm);
                         if let Some(rec) = pool.sales.get(&k) {
                             for l in &rec.listings {
                                 if seen_ids.insert(l.source_listing_id.clone()) {
@@ -804,12 +830,7 @@ impl SourceManager {
                     }
                     if count_matched_eligible(&acc, comm, "sale") < target_min {
                         let next_src = &cp.plan[wave_idx];
-                        let key = (
-                            next_src.clone(),
-                            comm.city_code.clone(),
-                            comm.search_keyword.clone(),
-                            sale_area_key(next_src, comm.min_area, comm.max_area),
-                        );
+                        let key = sale_task_key(next_src, comm);
                         if !pool.sales.contains_key(&key) && seen_sale.insert(key.clone()) {
                             queues
                                 .entry(next_src.clone())
@@ -827,11 +848,7 @@ impl SourceManager {
                     let mut acc: Vec<ListingRecord> = Vec::new();
                     let mut seen_ids = HashSet::new();
                     for prev_src in &cp.plan[..wave_idx] {
-                        let k = (
-                            prev_src.clone(),
-                            comm.city_code.clone(),
-                            comm.search_keyword.clone(),
-                        );
+                        let k = rent_task_key(prev_src, comm);
                         if let Some(rec) = pool.rents.get(&k) {
                             for l in &rec.listings {
                                 if seen_ids.insert(l.source_listing_id.clone()) {
@@ -842,11 +859,7 @@ impl SourceManager {
                     }
                     if count_matched_eligible(&acc, comm, "rent") < target_min {
                         let next_src = &cp.plan[wave_idx];
-                        let key = (
-                            next_src.clone(),
-                            comm.city_code.clone(),
-                            comm.search_keyword.clone(),
-                        );
+                        let key = rent_task_key(next_src, comm);
                         if !pool.rents.contains_key(&key) && seen_rent.insert(key.clone()) {
                             queues
                                 .entry(next_src.clone())
@@ -861,12 +874,7 @@ impl SourceManager {
                 }
 
                 let has_bm = cp.plan[..wave_idx].iter().any(|prev_src| {
-                    let k = (
-                        prev_src.clone(),
-                        comm.city_code.clone(),
-                        comm.fang_newcode.clone(),
-                        comm.search_keyword.clone(),
-                    );
+                    let k = benchmark_task_key(prev_src, comm);
                     pool.benchmarks
                         .get(&k)
                         .and_then(|o| o.as_ref())
@@ -880,12 +888,7 @@ impl SourceManager {
                 if !has_bm {
                     let next_src = &cp.plan[wave_idx];
                     if !(next_src == "fang" && comm.fang_newcode.is_empty()) {
-                        let key = (
-                            next_src.clone(),
-                            comm.city_code.clone(),
-                            comm.fang_newcode.clone(),
-                            comm.search_keyword.clone(),
-                        );
+                        let key = benchmark_task_key(next_src, comm);
                         if !pool.benchmarks.contains_key(&key) && seen_bm.insert(key.clone()) {
                             queues
                                 .entry(next_src.clone())
@@ -939,12 +942,7 @@ impl SourceManager {
                 listing_type: "sale",
             },
             |src_id| {
-                let k = (
-                    src_id.to_string(),
-                    comm.city_code.clone(),
-                    comm.search_keyword.clone(),
-                    sale_area_key(src_id, comm.min_area, comm.max_area),
-                );
+                let k = sale_task_key(src_id, comm);
                 pool.sales.get(&k)
             },
         );
@@ -959,23 +957,14 @@ impl SourceManager {
                 listing_type: "rent",
             },
             |src_id| {
-                let k = (
-                    src_id.to_string(),
-                    comm.city_code.clone(),
-                    comm.search_keyword.clone(),
-                );
+                let k = rent_task_key(src_id, comm);
                 pool.rents.get(&k)
             },
         );
 
         let mut benchmark: Option<BenchmarkInfo> = None;
         for src_id in &plan {
-            let k = (
-                src_id.clone(),
-                comm.city_code.clone(),
-                comm.fang_newcode.clone(),
-                comm.search_keyword.clone(),
-            );
+            let k = benchmark_task_key(src_id, comm);
             if let Some(Some(bm)) = pool.benchmarks.get(&k) {
                 if bm.benchmark_price_sqm.is_some()
                     || bm.weekly_price_sqm.is_some()
@@ -987,7 +976,7 @@ impl SourceManager {
             }
         }
 
-        let lj_key = (comm.city_code.clone(), comm.search_keyword.clone());
+        let lj_key = lianjia_task_key(comm);
         let lianjia = pool.lianjia.get(&lj_key).cloned().flatten();
 
         CommunityAssembledData {
@@ -1098,5 +1087,37 @@ impl SourceManager {
             errors,
             meta,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xingfuli_disambiguates_selected_neighborhoods_sharing_a_search_prefix() {
+        let mut comm: Community = serde_json::from_value(json!({
+            "display_name": "世欧王庄一区", "province": "福建", "city": "福州",
+            "city_code": "fz", "district": "晋安区", "search_keyword": "世欧王庄",
+            "match_keywords": ["世欧王庄一区"]
+        })).unwrap();
+        let mut other = comm.clone();
+        other.display_name = "世欧王庄四区".into();
+        other.match_keywords = vec![other.display_name.clone()];
+
+        assert_eq!(sale_task_key("xingfuli", &comm).2, "世欧王庄一区");
+        assert_eq!(rent_task_key("xingfuli", &comm).2, "世欧王庄一区");
+        assert_eq!(benchmark_task_key("xingfuli", &comm).3, "世欧王庄一区");
+        assert_eq!(lianjia_task_key(&comm).1, "世欧王庄一区");
+        assert_ne!(sale_task_key("xingfuli", &comm), sale_task_key("xingfuli", &other));
+        assert_eq!(source_keyword("fang", &comm), "世欧王庄");
+
+        comm.match_keywords.push(other.display_name);
+        assert_eq!(source_keyword("xingfuli", &comm), "世欧王庄");
+        comm.match_keywords = vec!["世欧王庄A区".into()];
+        assert_eq!(source_keyword("xingfuli", &comm), "世欧王庄");
+        comm.search_keyword = "自定义".into();
+        comm.match_keywords = vec![comm.display_name.clone()];
+        assert_eq!(source_keyword("xingfuli", &comm), "自定义");
     }
 }

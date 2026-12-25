@@ -23,6 +23,13 @@ export const state = {
   syncPollTimer: null,
   addModalTab: "single",
   expandCandidates: [],
+  mapCity: null,
+  mapLayer: "vector",
+  mapMetric: "gross_yield",
+  mapFocusCommunityId: null,
+  mapSelectedCompoundKey: null,
+  detailMapMode: "vector",
+  geocodeState: null,
   updateStatus: null,
   updateOperation: null,
   updatePollTimer: null,
@@ -91,6 +98,9 @@ export function updateAllGliders() {
     updateGlider("addModeTabs");
     updateGlider("lbSortTabs");
     updateGlider("trendMetricTabs");
+    updateGlider("mapMetricTabs");
+    updateGlider("mapLayerTabs");
+    updateGlider("detailMiniMapTabs");
   });
 }
 

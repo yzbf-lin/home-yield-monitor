@@ -691,6 +691,12 @@ mod tests {
             tx_cost_pct: cost.tx_cost_pct,
             enabled: true,
             notes: String::new(),
+            latitude: None,
+            longitude: None,
+            geo_source: String::new(),
+            geo_address: String::new(),
+            geo_bizcircle: String::new(),
+            geo_updated_at: String::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };

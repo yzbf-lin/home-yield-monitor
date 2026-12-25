@@ -166,6 +166,11 @@ export function updateTitlebarContext() {
     pill.textContent = `设置与版本更新 · v${ver}`;
     return;
   }
+  if (state.viewMode === "map") {
+    const city = state.mapCity || (ov.items && ov.items[0] && ov.items[0].community.city) || "福州";
+    pill.textContent = `${city}城市版图 · ${scope}`;
+    return;
+  }
   if (state.viewMode === "detail") {
     const item = getSelectedItem();
     if (item) {

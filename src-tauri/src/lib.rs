@@ -9,6 +9,7 @@ pub mod db;
 pub mod fang;
 pub mod fc917;
 pub mod five_i_five_j;
+pub mod geo;
 pub mod http_client;
 pub mod http_server;
 pub(crate) mod lianjia;
@@ -500,6 +501,71 @@ async fn test_alert_delivery(state: State<'_, AppRuntime>) -> Result<Value, Stri
 }
 
 #[tauri::command]
+async fn get_city_map_boundary(
+    state: State<'_, AppRuntime>,
+    city: String,
+) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.city_map_boundary_payload(&city)).await
+}
+
+#[tauri::command]
+async fn geocode_community(
+    state: State<'_, AppRuntime>,
+    community_id: i64,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    let f = force.unwrap_or(false);
+    run_blocking(move || {
+        rt.geocode_community_payload(community_id, f)
+            .map_err(OpError::into_message)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_geocode_batch(
+    state: State<'_, AppRuntime>,
+    city: Option<String>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    Ok(state.start_geocode_batch_payload(city, force.unwrap_or(false)))
+}
+
+#[tauri::command]
+async fn get_geocode_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    Ok(json!(state.geocoder.status()))
+}
+
+#[tauri::command]
+async fn get_map_tile(
+    state: State<'_, AppRuntime>,
+    layer: String,
+    z: u8,
+    x: u32,
+    y: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let rt = state.inner().clone();
+    let tile = tauri::async_runtime::spawn_blocking(move || rt.map_tile_payload(&layer, z, x, y))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(tile.bytes))
+}
+
+#[tauri::command]
+async fn get_map_tile_cache_stats(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || Ok(rt.map_tile_cache_stats_payload())).await
+}
+
+#[tauri::command]
+async fn clear_map_tile_cache(state: State<'_, AppRuntime>) -> Result<Value, String> {
+    let rt = state.inner().clone();
+    run_blocking(move || rt.clear_map_tile_cache_payload()).await
+}
+
+#[tauri::command]
 async fn get_app_update_status(state: State<'_, AppRuntime>) -> Result<Value, String> {
     Ok(json!(state.updater.status()))
 }
@@ -629,6 +695,13 @@ pub fn run_desktop_app(paths: AppPaths) {
             get_alert_config,
             update_alert_config,
             test_alert_delivery,
+            get_city_map_boundary,
+            geocode_community,
+            start_geocode_batch,
+            get_geocode_status,
+            get_map_tile,
+            get_map_tile_cache_stats,
+            clear_map_tile_cache,
             add_community,
             update_community,
             delete_community,

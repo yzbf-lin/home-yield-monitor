@@ -1,4 +1,4 @@
-export const APP_VERSION_FALLBACK = "0.3.1";
+export const APP_VERSION_FALLBACK = "0.4.0";
 
 export const THEME_PALETTES = [
   {
@@ -228,6 +228,13 @@ export function parseKeywordList(raw) {
     .filter(Boolean);
 }
 
+export function candidateSearchFields(c) {
+  return {
+    search_keyword: c.name,
+    fang_newcode: c.fang_newcode || (c.source === "fang" && c.newcode) || "",
+  };
+}
+
 export function canonicalSourceId(raw) {
   const s = String(raw || "").toLowerCase();
   if (s.startsWith("fang")) return "fang";
@@ -278,6 +285,61 @@ export function getSnapshotSources(snap) {
   if (sale.length) tipParts.push(`售：${sale.map((id) => SOURCE_LABELS[id] || id).join("+")}`);
   if (rent.length) tipParts.push(`租：${rent.map((id) => SOURCE_LABELS[id] || id).join("+")}`);
   return { sale, rent, all, title: tipParts.join(" · ") };
+}
+
+export function snapshotSummary(snap) {
+  if (!snap) {
+    return { yieldLabel: "未采集", priceLine: "可在详情中采集", notice: "待采集数据后自动定位收益率区间" };
+  }
+  const meta = snap.source_meta || {};
+  const saleMismatch = Number(meta.sale_excluded_counts?.community_mismatch || 0);
+  const rentMismatch = Number(meta.rent_excluded_counts?.community_mismatch || 0);
+  const mismatches = saleMismatch + rentMismatch;
+  const mismatchNote = mismatches
+    ? `小区名不匹配，已排除二手房 ${saleMismatch} 条、整租 ${rentMismatch} 条`
+    : "";
+  const hasSale = snap.sale_count_valid > 0 || snap.sale_unit_median != null;
+  const hasRent = snap.rent_count_valid > 0 || snap.rent_unit_median != null;
+  const hasRaw = mismatches > 0 || snap.sale_count_raw > 0 || snap.rent_count_raw > 0;
+  const emptySearch = [meta.sale_fetch, meta.rent_fetch].some((channel) =>
+    channel?.attempts?.some((a) => a.status === "empty")
+  );
+  const failed = snap.status === "failed" && !hasRaw && !emptySearch;
+
+  let yieldLabel = fmt(snap.annual_yield_pct, 2, "%");
+  let notice = "";
+  if (snap.annual_yield_pct == null) {
+    if (hasSale && hasRent) yieldLabel = "样本不足";
+    else if (hasSale) yieldLabel = "缺整租样本";
+    else if (hasRent) yieldLabel = "缺售房样本";
+    else yieldLabel = failed ? "采集失败" : "无有效样本";
+    notice = mismatchNote ? `${yieldLabel} · ${mismatchNote}` : `${yieldLabel}，暂无法计算租售比`;
+  }
+
+  let priceLine;
+  if (hasSale || hasRent) {
+    const sale = meta.yield_basis === "benchmark_fallback"
+      ? `参考价 ${fmt(snap.fang_benchmark_price, 0)}`
+      : `售 ${fmt(snap.sale_unit_median, 0)}`;
+    priceLine = `${sale} / 租 ${fmt(snap.rent_unit_median, 1)}`;
+  } else if (mismatches) {
+    priceLine = `小区名不匹配，已排除 ${mismatches} 条`;
+  } else {
+    priceLine = failed ? "请查看数据源状态" : "有效房源 0 套";
+  }
+  return { yieldLabel, priceLine, notice, mismatchNote };
+}
+
+export function syncCompletionMessage(st) {
+  if (st.last_error) return `采集出现异常：${st.last_error}`;
+  const result = st.last_result;
+  if (result?.preserved_existing) return result.warning || "本次未获有效样本，已保留当日数据";
+  if (result?.snapshot) {
+    const { notice } = snapshotSummary(result.snapshot);
+    return `${result.display_name || "该小区"} · ${notice || "采集完成"}`;
+  }
+  if (result?.failed) return `采集结束，${result.failed} 个小区采集失败`;
+  return "采集已结束";
 }
 
 export function renderSourceListBadges(ids, { compact = false, maxShow = 3, title = "" } = {}) {

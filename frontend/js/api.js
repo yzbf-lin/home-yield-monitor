@@ -101,6 +101,17 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
     if (path === "/api/sync/status") {
       return invoke("get_sync_status");
     }
+    if (path === "/api/geo/city") {
+      return invoke("get_city_map_boundary", {
+        city: sp.get("city") || "",
+      });
+    }
+    if (path === "/api/geo/geocode-status") {
+      return invoke("get_geocode_status");
+    }
+    if (path === "/api/geo/tile-cache") {
+      return invoke("get_map_tile_cache_stats");
+    }
     if (path === "/api/schedule") {
       return invoke("get_schedule_status");
     }
@@ -191,6 +202,21 @@ export async function tauriDispatch(url, opts = {}, invoke = getTauriInvoke()) {
     if (path === "/api/app/update/install") {
       return invoke("install_app_update");
     }
+    if (path === "/api/geo/geocode") {
+      return invoke("geocode_community", {
+        communityId: Number(body.community_id || 0),
+        force: Boolean(body.force),
+      });
+    }
+    if (path === "/api/geo/geocode-batch") {
+      return invoke("start_geocode_batch", {
+        city: body.city || null,
+        force: Boolean(body.force),
+      });
+    }
+    if (path === "/api/geo/tile-cache/clear") {
+      return invoke("clear_map_tile_cache");
+    }
   } else if (method === "PATCH") {
     const m = path.match(/^\/api\/communities\/(\d+)$/);
     if (m) {
@@ -245,6 +271,29 @@ export function openExternalUrl(url) {
   } else if (typeof window !== "undefined") {
     window.open(url, "_blank", "noopener,noreferrer");
   }
+}
+
+export async function loadMapTileSrc(layer, z, x, y, mime = "image/png", invoke = getTauriInvoke()) {
+  if (typeof invoke === "function") {
+    const raw = await invoke("get_map_tile", { layer, z, x, y });
+    const bytes = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw) ? raw : new Uint8Array(raw || []);
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    return {
+      src: url,
+      revoke: () => URL.revokeObjectURL(url),
+    };
+  }
+  const qs = new URLSearchParams({
+    layer: String(layer),
+    z: String(z),
+    x: String(x),
+    y: String(y),
+  });
+  return {
+    src: `/api/geo/tile?${qs.toString()}`,
+    revoke: null,
+  };
 }
 
 export async function hideWindowToTray() {

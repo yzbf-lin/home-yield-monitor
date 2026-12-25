@@ -268,6 +268,37 @@ fn handle_request(
             if path == "/api/sync/status" {
                 return json_response(200, &json!(runtime.coordinator.status()));
             }
+            if path == "/api/geo/city" {
+                let city = qs.get("city").map(|s| s.as_str()).unwrap_or("");
+                return match runtime.city_map_boundary_payload(city) {
+                    Ok(data) => json_response(200, &data),
+                    Err(e) => json_response(400, &json!({"error": e})),
+                };
+            }
+            if path == "/api/geo/geocode-status" {
+                return json_response(200, &json!(runtime.geocoder.status()));
+            }
+            if path == "/api/geo/tile" {
+                let layer = qs.get("layer").map(|s| s.as_str()).unwrap_or("street");
+                let z = qs.get("z").and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                let x = qs.get("x").and_then(|s| s.parse::<u32>().ok()).unwrap_or(u32::MAX);
+                let y = qs.get("y").and_then(|s| s.parse::<u32>().ok()).unwrap_or(u32::MAX);
+                return match runtime.map_tile_payload(layer, z, x, y) {
+                    Ok(tile) => bytes_response(
+                        200,
+                        tile.bytes,
+                        tile.content_type,
+                        &[
+                            ("Cache-Control", "public, max-age=2592000, immutable"),
+                            ("X-Tile-Cache", if tile.cached { "HIT" } else { "MISS" }),
+                        ],
+                    ),
+                    Err(e) => json_response(400, &json!({"error": e})),
+                };
+            }
+            if path == "/api/geo/tile-cache" {
+                return json_response(200, &runtime.map_tile_cache_stats_payload());
+            }
             if path == "/api/schedule" {
                 return json_response(200, &runtime.schedule_status_payload());
             }
@@ -452,6 +483,29 @@ fn handle_request(
                 return match manage_schedule_action(&runtime.paths, &body) {
                     Ok(res) => json_response(200, &res),
                     Err(e) => json_response(400, &json!({"error": e})),
+                };
+            }
+            if path == "/api/geo/geocode" {
+                let cid = body.get("community_id").and_then(Value::as_i64).unwrap_or(0);
+                let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
+                return match runtime.geocode_community_payload(cid, force) {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(e.status_code(), &json!({"error": e.into_message()})),
+                };
+            }
+            if path == "/api/geo/geocode-batch" {
+                let city = body
+                    .get("city")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
+                return json_response(200, &runtime.start_geocode_batch_payload(city, force));
+            }
+            if path == "/api/geo/tile-cache/clear" {
+                return match runtime.clear_map_tile_cache_payload() {
+                    Ok(res) => json_response(200, &res),
+                    Err(e) => json_response(500, &json!({"error": e})),
                 };
             }
             json_response(404, &json!({"error": "Unknown API endpoint"}))

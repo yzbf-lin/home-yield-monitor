@@ -258,6 +258,8 @@ impl PoliteHttpClient {
 
     fn host_base_delay(&self, host: &str) -> Duration {
         match host {
+            "geo.datav.aliyun.com" => return Duration::from_millis(120),
+            "nominatim.openstreetmap.org" => return Duration::from_millis(1100),
             "m.fang.com" => return Duration::from_millis(500),
             "zu.fang.com" => return Duration::from_millis(2400),
             "m.5i5j.com" => return Duration::from_millis(750),

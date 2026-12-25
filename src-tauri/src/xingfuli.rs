@@ -133,6 +133,11 @@ fn collect_neighborhood_pages(
 
 type NeighborhoodSuggestion = (String, String, String, String, String);
 
+fn prioritize_exact_neighborhood(hits: &mut [NeighborhoodSuggestion], keyword: &str) {
+    let target = norm_name(keyword);
+    hits.sort_by_key(|(_, name, ..)| norm_name(name) != target);
+}
+
 static RE_ORIENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[东西南北\s]{1,6}$").unwrap());
 static RE_CITY_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""current_city_id"\s*:\s*(\d+)"#).unwrap());
@@ -588,6 +593,24 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         .unwrap_or_default();
     let plot_ratio = base_map.get("容积率").cloned().unwrap_or_default();
 
+    let parse_coord = |key: &str| -> Option<f64> {
+        ni.get(key).and_then(|v| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        })
+    };
+    let raw_lat = parse_coord("gaode_lat").or_else(|| parse_coord("lat"));
+    let raw_lng = parse_coord("gaode_lng").or_else(|| parse_coord("lng"));
+    let (latitude, longitude) = match (raw_lat, raw_lng) {
+        (Some(lat), Some(lng))
+            if (3.0..=54.0).contains(&lat) && (73.0..=136.0).contains(&lng) =>
+        {
+            (Some(round_digits(lat, 6)), Some(round_digits(lng, 6)))
+        }
+        _ => (None, None),
+    };
+
     Some(BenchmarkInfo {
         community_name: comm_name,
         district: ni
@@ -618,6 +641,8 @@ pub fn parse_xingfuli_xiaoqu_detail(html: &str, nid: &str, url: &str) -> Option<
         deal_avg_price_sqm,
         source_url: url.to_string(),
         source: "xingfuli".to_string(),
+        latitude,
+        longitude,
         ..Default::default()
     })
 }
@@ -768,11 +793,13 @@ impl XingfuliCollector {
             }
         }
 
-        if !xiaoqu_hits.is_empty() {
-            Ok(xiaoqu_hits)
+        let mut hits = if !xiaoqu_hits.is_empty() {
+            xiaoqu_hits
         } else {
-            Ok(fallback_hits)
-        }
+            fallback_hits
+        };
+        prioritize_exact_neighborhood(&mut hits, keyword.trim());
+        Ok(hits)
     }
 
     fn fetch_paginated_listings(
@@ -896,6 +923,32 @@ impl XingfuliCollector {
         Ok(out)
     }
 
+    pub(crate) fn fetch_benchmark_by_url(
+        &self,
+        url: &str,
+    ) -> Result<Option<BenchmarkInfo>, HttpError> {
+        if self.is_blocked() {
+            return Err(HttpError::Blocked("xingfuli circuit breaker open".into()));
+        }
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://m.xflapp.com/xiaoqu/") {
+            return Ok(None);
+        }
+        let nid = trimmed
+            .rsplit('-')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".html");
+        match self.http.get(trimmed, true) {
+            Ok(resp) => Ok(parse_xingfuli_xiaoqu_detail(&resp.text, nid, trimmed)),
+            Err(HttpError::Blocked(msg)) => {
+                self.blocked.store(true, Ordering::Relaxed);
+                Err(HttpError::Blocked(msg))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) fn fetch_benchmark(
         &self,
         city_code: &str,
@@ -934,6 +987,19 @@ impl XingfuliCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_neighborhood_precedes_the_split_limit_and_supplies_the_benchmark() {
+        let mut hits: Vec<NeighborhoodSuggestion> = ["世欧王庄B区", "世欧王庄A区", "世欧王庄一区"]
+            .into_iter()
+            .map(|name| (String::new(), name.into(), String::new(), String::new(), String::new()))
+            .collect();
+        prioritize_exact_neighborhood(&mut hits, "世欧王庄");
+        assert_eq!(hits[0].1, "世欧王庄B区");
+        prioritize_exact_neighborhood(&mut hits, "世欧王庄一区");
+        assert_eq!(hits[0].1, "世欧王庄一区");
+        assert_eq!(hits[1].1, "世欧王庄B区");
+    }
 
     #[test]
     fn pagination_forwards_search_id_and_advances_across_all_pages() {
@@ -1015,5 +1081,15 @@ mod tests {
         let (sid, next) = extract_search_cursor(&payload, 20, 20);
         assert_eq!(sid.as_deref(), Some("998877"));
         assert_eq!(next, 40);
+    }
+
+    #[test]
+    fn parse_xingfuli_xiaoqu_detail_extracts_gaode_coordinates() {
+        let html = r#"<script>window.SSR_DATA = {"data":{"loadersData":{"@neighborDetail_123":{"data":{"neighborhood_info":{"name":"中海寰宇天下","district_name":"闽侯","area_name":"高新区","address":"高新大道1号","gaode_lng":"119.214964","gaode_lat":"26.049046"},"price_category":{"price_left":{"price_num":"15800"}},"base_info":[{"attr":"建造年代","value":"2018年"}]}}}}};</script>"#;
+        let bm = parse_xingfuli_xiaoqu_detail(html, "123", "https://m.xflapp.com/xiaoqu/fz-123.html").unwrap();
+        assert_eq!(bm.community_name, "中海寰宇天下");
+        assert_eq!(bm.address, "高新大道1号");
+        assert_eq!(bm.latitude, Some(26.049046));
+        assert_eq!(bm.longitude, Some(119.214964));
     }
 }

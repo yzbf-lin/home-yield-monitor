@@ -4,6 +4,23 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
+pub(super) fn select_fang_candidate<'a>(
+    found: &'a [Value],
+    display_name: &str,
+    match_keywords: &[String],
+) -> Option<&'a Value> {
+    let target = crate::analytics::norm_name(display_name);
+    let exact = found.iter().find(|item| {
+        item["name"].as_str().is_some_and(|name| crate::analytics::norm_name(name) == target)
+    });
+    // When a specific community was selected, a sibling's ID would supply the wrong price.
+    if matches!(match_keywords, [name] if crate::analytics::norm_name(name) == target) {
+        exact
+    } else {
+        exact.or_else(|| found.first())
+    }
+}
+
 static RE_PARENS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\([^)]*\)|（[^）]*）").unwrap());
 
@@ -207,6 +224,11 @@ pub(crate) struct CommunityPatch {
     pub(crate) tx_cost_pct: Option<f64>,
     pub(crate) enabled: Option<bool>,
     pub(crate) notes: Option<String>,
+    pub(crate) latitude: Option<Option<f64>>,
+    pub(crate) longitude: Option<Option<f64>>,
+    pub(crate) geo_source: Option<String>,
+    pub(crate) geo_address: Option<String>,
+    pub(crate) geo_bizcircle: Option<String>,
 }
 
 impl CommunityPatch {
@@ -272,6 +294,20 @@ impl CommunityPatch {
                 .get("notes")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            latitude: fields.get("latitude").map(|v| parse_opt_f64(Some(v))),
+            longitude: fields.get("longitude").map(|v| parse_opt_f64(Some(v))),
+            geo_source: fields
+                .get("geo_source")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned()),
+            geo_address: fields
+                .get("geo_address")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned()),
+            geo_bizcircle: fields
+                .get("geo_bizcircle")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_owned()),
         }
     }
 
@@ -345,6 +381,30 @@ impl CommunityPatch {
         if let Some(v) = self.notes {
             comm.notes = v;
         }
+        let mut geo_changed = false;
+        if let Some(v) = self.latitude {
+            comm.latitude = v;
+            geo_changed = true;
+        }
+        if let Some(v) = self.longitude {
+            comm.longitude = v;
+            geo_changed = true;
+        }
+        if let Some(v) = self.geo_source {
+            comm.geo_source = v;
+            geo_changed = true;
+        }
+        if let Some(v) = self.geo_address {
+            comm.geo_address = v;
+            geo_changed = true;
+        }
+        if let Some(v) = self.geo_bizcircle {
+            comm.geo_bizcircle = v;
+            geo_changed = true;
+        }
+        if geo_changed {
+            comm.geo_updated_at = crate::config::now_iso();
+        }
     }
 }
 
@@ -352,6 +412,19 @@ impl CommunityPatch {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_selected_neighborhood_never_inherits_a_siblings_fang_code() {
+        let hits = [
+            json!({"name":"世欧王庄四区", "newcode":"four"}),
+            json!({"name":"世欧王庄一区", "newcode":"one"}),
+        ];
+        let target = "世欧王庄一区";
+        let terms = [target.to_string()];
+        assert_eq!(select_fang_candidate(&hits, target, &terms).unwrap()["newcode"], "one");
+        assert!(select_fang_candidate(&hits[..1], target, &terms).is_none());
+        assert_eq!(select_fang_candidate(&hits, "世欧王庄", &[]), hits.first());
+    }
 
     #[test]
     fn community_patch_preserves_partial_updates_and_explicit_null_clears() {
@@ -380,6 +453,12 @@ mod tests {
             tx_cost_pct: 3.0,
             enabled: true,
             notes: "旧备注".into(),
+            latitude: None,
+            longitude: None,
+            geo_source: String::new(),
+            geo_address: String::new(),
+            geo_bizcircle: String::new(),
+            geo_updated_at: String::new(),
             created_at: "2026-01-01".into(),
             updated_at: "2026-01-01".into(),
         };

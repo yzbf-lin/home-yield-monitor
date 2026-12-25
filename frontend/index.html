@@ -101,6 +101,13 @@
             </svg>
             <span>单盘研报</span>
           </button>
+          <button type="button" class="pnav-btn" role="tab" aria-selected="false" data-view="map" title="城市版图与小区地图 (Ctrl+5)">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 14s4.2-3.6 4.2-7.1a4.2 4.2 0 1 0-8.4 0C3.8 10.4 8 14 8 14Z" />
+              <circle cx="8" cy="6.8" r="1.5" />
+            </svg>
+            <span>城市地图</span>
+          </button>
         </nav>
       </div>
 
@@ -376,7 +383,7 @@
                       <th class="num-col">近12月房价</th>
                       <th class="num-col">整租单价中位</th>
                       <th>最高回报代表盘</th>
-                      <th style="width: 146px;">区域操作</th>
+                      <th style="width: 190px;">区域操作</th>
                     </tr>
                   </thead>
                   <tbody id="districtSummaryTbody"></tbody>
@@ -451,6 +458,13 @@
               <p class="detail-notes hidden" id="detailNotes"></p>
             </div>
             <div class="detail-controls">
+              <button type="button" class="btn btn-glass btn-sm" id="btnLocateOnMap" title="在全城地图中查看此小区位置">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:13px;height:13px">
+                  <path d="M8 14s4.2-3.6 4.2-7.1a4.2 4.2 0 1 0-8.4 0C3.8 10.4 8 14 8 14Z" />
+                  <circle cx="8" cy="6.8" r="1.5" />
+                </svg>
+                <span>地图定位</span>
+              </button>
               <button type="button" class="btn btn-glass btn-sm" id="btnSyncOne">采集此小区</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btnEditComm">编辑参数</button>
               <button type="button" class="btn btn-ghost btn-sm" id="btnToggleEnabled">暂停</button>
@@ -506,6 +520,23 @@
             </div>
 
             <div class="detail-subpanel" id="detailTabTrend">
+              <section class="panel glass-panel specular-surface detail-location-panel" id="detailLocationPanel" aria-label="城市版图与小区区位">
+                <div class="panel-head-inline">
+                  <h3>城市版图与小区区位</h3>
+                  <div class="segmented" id="detailMiniMapTabs" role="tablist" aria-label="区位地图模式">
+                    <span class="seg-glider" aria-hidden="true"></span>
+                    <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-dmap="vector">城市版图</button>
+                    <button type="button" class="seg-btn" role="tab" aria-selected="false" data-dmap="street">周边街道</button>
+                  </div>
+                </div>
+                <div class="detail-location-grid">
+                  <div class="detail-minimap-wrap" id="detailMiniMapViewport"></div>
+                  <div class="detail-location-facts" id="detailLocationFacts">
+                    <div class="empty-hint">正在加载城市版图与小区区位信息…</div>
+                  </div>
+                </div>
+              </section>
+
               <section class="panel glass-panel" aria-label="每日走势">
                 <div class="panel-head">
                   <div>
@@ -663,12 +694,69 @@
           </div>
         </div>
 
+        <div class="pane-view view-stage map-view-pane hidden" id="mapContent" aria-label="城市版图与小区分布地图">
+          <div class="pane-subhead map-subhead">
+            <div class="map-subhead-left">
+              <select id="mapCitySelect" class="select-glass select-compact" aria-label="选择城市版图"></select>
+              <div class="segmented" id="mapMetricTabs" role="tablist" aria-label="地图着色指标">
+                <span class="seg-glider" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-mapmetric="gross_yield">毛租售比</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mapmetric="net_yield">净租售比</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mapmetric="sale_unit">售单价</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-mapmetric="asset_score">综合评分</button>
+              </div>
+            </div>
+            <div class="detail-controls">
+              <div class="segmented" id="mapLayerTabs" role="tablist" aria-label="地图底图模式">
+                <span class="seg-glider" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-maplayer="vector">城市版图</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-maplayer="street">街道地图</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" data-maplayer="satellite">卫星影像</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="map-stage-card glass-panel">
+            <div class="map-viewport-host" id="cityMapViewport"></div>
+
+            <div class="map-hud map-hud-tl">
+              <span class="map-status-pill" id="mapCityStatusText">正在加载城市版图…</span>
+              <button type="button" class="btn btn-liquid-primary btn-xs hidden" id="btnBatchGeocode">自动补全坐标</button>
+              <button type="button" class="btn btn-glass btn-xs hidden" id="mapUnlocatedBtn">待定位 0</button>
+            </div>
+
+            <div class="map-hud map-hud-tr">
+              <button type="button" class="btn btn-glass btn-xs" id="btnMapFitCity" title="查看完整城市行政版图">全城版图</button>
+              <button type="button" class="btn btn-glass btn-xs" id="btnMapFitCore" title="聚焦所有已定位的监控小区">监测核心区</button>
+              <div class="map-zoom-group">
+                <button type="button" class="btn btn-glass btn-xs map-zoom-btn" id="btnMapZoomIn" title="放大" aria-label="放大">+</button>
+                <button type="button" class="btn btn-glass btn-xs map-zoom-btn" id="btnMapZoomOut" title="缩小" aria-label="缩小">−</button>
+              </div>
+            </div>
+
+            <div class="map-pick-banner hidden" id="mapPickBanner" role="status">
+              <span id="mapPickBannerText">点击地图设置小区坐标</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="btnCancelMapPick">取消</button>
+            </div>
+
+            <div class="map-hud map-hud-bl">
+              <div class="map-legend-pill">
+                <span class="map-legend-bar" aria-hidden="true"></span>
+                <span class="tabular" id="mapLegendLabel">毛租售比</span>
+              </div>
+            </div>
+
+            <div class="map-compound-card glass-modal hidden" id="mapCompoundCard"></div>
+            <div class="map-unlocated-popover glass-modal hidden" id="mapUnlocatedPopover"></div>
+          </div>
+        </div>
+
         <div class="pane-view view-stage hidden" id="settingsContent" aria-labelledby="settingsHeading">
           <div class="pane-subhead">
             <div>
               <div class="detail-title-line">
                 <h2 id="settingsHeading">设置</h2>
-                <span class="segment-tag tabular" id="settingsVersionChip">v0.3.1</span>
+                <span class="segment-tag tabular" id="settingsVersionChip">v0.4.0</span>
               </div>
               <p class="detail-location">调整本机工作台的外观主题、检查并安装应用更新，以及管理定时采集与桌面快捷键</p>
             </div>
@@ -705,7 +793,7 @@
                       <div class="settings-ver-grid glass-inset">
                         <div>
                           <span class="ver-k">当前版本</span>
-                          <strong class="ver-v tabular" id="updCurrentVer">v0.3.1</strong>
+                          <strong class="ver-v tabular" id="updCurrentVer">v0.4.0</strong>
                         </div>
                         <div>
                           <span class="ver-k">最新版本</span>
@@ -835,6 +923,16 @@
                       <small>一键生成 Windows 开始菜单/桌面无黑框快捷入口</small>
                     </div>
                     <button type="button" class="btn btn-glass btn-sm" id="btnSettingsOpenDesktop">快捷方式与快捷键</button>
+                  </div>
+                  <div class="settings-hub-row">
+                    <div class="settings-row-copy">
+                      <strong>地图瓦片本地磁盘缓存（街道 / 卫星底图）</strong>
+                      <small id="setTileCacheSummary">浏览街道或卫星地图时自动写入本地磁盘，二次打开毫秒级离线复用</small>
+                    </div>
+                    <div class="settings-hub-actions">
+                      <button type="button" class="btn btn-ghost btn-sm" id="btnRefreshTileCache">刷新</button>
+                      <button type="button" class="btn btn-danger-ghost btn-sm" id="btnClearTileCache">清空缓存</button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -1346,6 +1444,7 @@
           <div class="kbd-item"><span>切换上 / 下一个楼盘</span><span><kbd>↑</kbd> / <kbd>↓</kbd></span></div>
           <div class="kbd-item"><span>大盘总览 / 区域对比</span><span><kbd>Ctrl</kbd> + <kbd>1</kbd> / <kbd>2</kbd></span></div>
           <div class="kbd-item"><span>楼盘排行 / 单盘研报</span><span><kbd>Ctrl</kbd> + <kbd>3</kbd> / <kbd>4</kbd></span></div>
+          <div class="kbd-item"><span>城市地图与小区版图</span><span><kbd>Ctrl</kbd> + <kbd>5</kbd></span></div>
           <div class="kbd-item"><span>一键切换亮色 / 深色</span><span><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd></span></div>
           <div class="kbd-item"><span>添加新的监控小区</span><span><kbd>Ctrl</kbd> + <kbd>N</kbd></span></div>
           <div class="kbd-item"><span>重新加载最新数据</span><span><kbd>Alt</kbd> + <kbd>R</kbd></span></div>

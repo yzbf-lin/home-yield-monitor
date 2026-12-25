@@ -571,6 +571,12 @@ impl SourceManager {
             tx_cost_pct: 3.0,
             enabled: true,
             notes: String::new(),
+            latitude: None,
+            longitude: None,
+            geo_source: String::new(),
+            geo_address: String::new(),
+            geo_bizcircle: String::new(),
+            geo_updated_at: String::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };

@@ -9,6 +9,7 @@ import {
   beikeCheckMessage,
   beikeVerificationAction,
   beikeVerificationPage,
+  candidateSearchFields,
   computeLeveragePreview,
   computeNetYieldPreview,
   fmt,
@@ -21,9 +22,25 @@ import {
   parseKeywordList,
   percentile,
   renderSourceBadge,
+  snapshotSummary,
   sortItems,
+  syncCompletionMessage,
 } from "../../frontend/js/format.js";
-import { tauriDispatch } from "../../frontend/js/api.js";
+import { loadMapTileSrc, tauriDispatch } from "../../frontend/js/api.js";
+import {
+  buildAmapExternalUrl,
+  buildDistrictMetricMap,
+  computeGeoJsonBounds,
+  extractCommunityLocation,
+  findNearestCompounds,
+  groupMapCompounds,
+  haversineKm,
+  isValidChinaCoord,
+  lngLatToWorld,
+  normalizeDistrictName,
+  pointInFeature,
+  worldToLngLat,
+} from "../../frontend/js/map.js";
 
 test("normalizeListingUrl converts legacy Xingfuli URLs and preserves canonical or foreign URLs", () => {
   assert.equal(
@@ -216,6 +233,60 @@ test("Beike verification and cooldown results explain the next action without ex
   assert.doesNotMatch(challenge, /未查询|要求登录/);
 });
 
+test("candidate selection uses the full community name and only imports Fang project IDs", () => {
+  const c = { name: "世欧王庄一区", matched_query: "世欧王庄", source: "fang", newcode: "123" };
+  assert.deepEqual(candidateSearchFields(c), { search_keyword: "世欧王庄一区", fang_newcode: "123" });
+  assert.equal(candidateSearchFields({ ...c, source: "xingfuli" }).fang_newcode, "");
+  assert.equal(candidateSearchFields({ ...c, fang_newcode: "456" }).fang_newcode, "456");
+});
+
+test("a collected snapshot with mismatched listings reports exclusions, not a missing snapshot", () => {
+  assert.equal(snapshotSummary(null).yieldLabel, "未采集");
+  const snapshot = {
+    status: "failed", annual_yield_pct: null, sale_count_valid: 0, rent_count_valid: 0,
+    source_meta: {
+      sale_excluded_counts: { community_mismatch: 18, invalid_price: 2 },
+      rent_excluded_counts: { community_mismatch: 7 },
+      fetch_errors: ["another source failed"],
+    },
+  };
+  const info = snapshotSummary(snapshot);
+  assert.equal(info.yieldLabel, "无有效样本");
+  assert.match(info.priceLine, /小区名不匹配.*25 条/);
+  assert.match(info.notice, /二手房 18 条、整租 7 条/);
+  assert.doesNotMatch(info.notice, /待采集|未采集/);
+  const toast = syncCompletionMessage({ last_result: { snapshot, display_name: "世欧王庄一区" } });
+  assert.match(toast, /世欧王庄一区.*小区名不匹配/);
+  assert.doesNotMatch(toast, /已更新/);
+});
+
+test("snapshot summary distinguishes errors, empty searches and one-sided listings", () => {
+  const failed = { status: "failed", source_meta: { fetch_errors: ["request failed"] } };
+  assert.equal(snapshotSummary(failed).yieldLabel, "采集失败");
+  const empty = { status: "failed", source_meta: { sale_fetch: { attempts: [{ status: "empty" }] } } };
+  assert.equal(snapshotSummary(empty).yieldLabel, "无有效样本");
+  const sale = snapshotSummary({ sale_count_valid: 2, sale_unit_median: 15000 });
+  assert.equal(sale.yieldLabel, "缺整租样本");
+  assert.equal(sale.priceLine, "售 15,000 / 租 —");
+  const rent = snapshotSummary({ rent_count_valid: 1, rent_unit_median: 55 });
+  assert.equal(rent.yieldLabel, "缺售房样本");
+  assert.equal(rent.priceLine, "售 — / 租 55.0");
+  const estimated = snapshotSummary({
+    status: "partial", source_meta: { yield_basis: "benchmark_fallback" },
+    fang_benchmark_price: 20000, rent_unit_median: 50, annual_yield_pct: 3,
+  });
+  assert.equal(estimated.yieldLabel, "3.00%");
+  assert.equal(estimated.priceLine, "参考价 20,000 / 租 50.0");
+  assert.equal(snapshotSummary({ annual_yield_pct: 0 }).yieldLabel, "0.00%");
+});
+
+test("single-community completion prioritizes errors and preservation over earlier valid data", () => {
+  const result = { snapshot: { annual_yield_pct: 3 }, preserved_existing: true, warning: "已保留当日数据" };
+  assert.equal(syncCompletionMessage({ last_result: result }), result.warning);
+  assert.match(syncCompletionMessage({ last_error: "任务中断", last_result: result }), /任务中断/);
+  assert.match(syncCompletionMessage({ last_result: { failed: 2 } }), /2 个小区采集失败/);
+});
+
 test("getSnapshotSources deduplicates canonical sources and formats tooltips", () => {
   const info = getSnapshotSources({
     source_meta: {
@@ -357,6 +428,20 @@ test("tauriDispatch maps REST routes to exact Tauri commands and camelCase paylo
     { method: "POST", body: JSON.stringify({ close_to_tray: true }) },
     mockInvoke
   );
+  await tauriDispatch("/api/geo/city?city=%E7%A6%8F%E5%B7%9E", {}, mockInvoke);
+  await tauriDispatch("/api/geo/geocode-status", {}, mockInvoke);
+  await tauriDispatch(
+    "/api/geo/geocode",
+    { method: "POST", body: JSON.stringify({ community_id: 9, force: true }) },
+    mockInvoke
+  );
+  await tauriDispatch(
+    "/api/geo/geocode-batch",
+    { method: "POST", body: JSON.stringify({ city: "福州", force: false }) },
+    mockInvoke
+  );
+  await tauriDispatch("/api/geo/tile-cache", {}, mockInvoke);
+  await tauriDispatch("/api/geo/tile-cache/clear", { method: "POST", body: "{}" }, mockInvoke);
 
   assert.deepEqual(calls, [
     { cmd: "get_overview", args: { days: 14 } },
@@ -384,7 +469,17 @@ test("tauriDispatch maps REST routes to exact Tauri commands and camelCase paylo
     { cmd: "test_alert_delivery", args: undefined },
     { cmd: "get_desktop_behavior", args: undefined },
     { cmd: "update_desktop_behavior", args: { payload: { close_to_tray: true } } },
+    { cmd: "get_city_map_boundary", args: { city: "福州" } },
+    { cmd: "get_geocode_status", args: undefined },
+    { cmd: "geocode_community", args: { communityId: 9, force: true } },
+    { cmd: "start_geocode_batch", args: { city: "福州", force: false } },
+    { cmd: "get_map_tile_cache_stats", args: undefined },
+    { cmd: "clear_map_tile_cache", args: undefined },
   ]);
+
+  const httpTile = await loadMapTileSrc("street", 12, 3404, 1745, "image/png", null);
+  assert.equal(httpTile.src, "/api/geo/tile?layer=street&z=12&x=3404&y=1745");
+  assert.equal(httpTile.revoke, null);
 
   await assert.rejects(() => tauriDispatch("/api/does-not-exist", {}, mockInvoke), /未匹配的原生指令路由/);
   await assert.rejects(() => tauriDispatch("/api/overview", {}, null), /不可用/);
@@ -441,4 +536,104 @@ test("listingTrackingKey, assetGradeClass, and score_desc sorting handle insight
     { id: 3, insights_summary: { total_score: 84.2 } },
   ];
   assert.deepEqual(sortItems(scored, "score_desc").map((x) => x.id), [3, 1, 2]);
+});
+
+test("map projection, geometry, compound grouping, and district choropleth helpers work accurately", () => {
+  const w = lngLatToWorld(119.214964, 26.049046);
+  const back = worldToLngLat(w.x, w.y);
+  assert.ok(Math.abs(back.lng - 119.214964) < 1e-6);
+  assert.ok(Math.abs(back.lat - 26.049046) < 1e-6);
+
+  const km = haversineKm(26.082284, 119.29929, 26.049046, 119.214964);
+  assert.ok(km > 8.5 && km < 10.0);
+
+  assert.equal(normalizeDistrictName("仓山区"), "仓山");
+  assert.equal(normalizeDistrictName("仓山"), "仓山");
+  assert.equal(normalizeDistrictName("福州市"), "福州");
+  assert.equal(isValidChinaCoord(26.049, 119.215), true);
+  assert.equal(isValidChinaCoord(40.7128, -74.006), false);
+
+  const polyFeat = {
+    type: "Feature",
+    properties: { name: "闽侯县" },
+    geometry: {
+      type: "Polygon",
+      coordinates: [[[119.1, 26.0], [119.25, 26.0], [119.25, 26.15], [119.1, 26.15], [119.1, 26.0]]],
+    },
+  };
+  const gj = { type: "FeatureCollection", features: [polyFeat] };
+  assert.equal(pointInFeature(119.214964, 26.049046, polyFeat), true);
+  assert.equal(pointInFeature(119.31, 26.08, polyFeat), false);
+  assert.deepEqual(computeGeoJsonBounds(gj), { minLng: 119.1, minLat: 26.0, maxLng: 119.25, maxLat: 26.15 });
+
+  const items = [
+    {
+      community: {
+        id: 1,
+        city: "福州",
+        district: "高新区",
+        display_name: "中海寰宇 · 1室单层",
+        search_keyword: "中海寰宇",
+        fang_newcode: "2212151916",
+        latitude: 26.049046,
+        longitude: 119.214964,
+        geo_source: "xingfuli",
+        geo_address: "高新大道1号",
+      },
+      latest: { annual_yield_pct: 3.6, net_annual_yield_pct: 3.0, sale_unit_median: 14000 },
+    },
+    {
+      community: {
+        id: 2,
+        city: "福州",
+        district: "高新区",
+        display_name: "中海寰宇 · 2室LOFT",
+        search_keyword: "中海寰宇",
+        fang_newcode: "2212151916",
+        latitude: 26.049046,
+        longitude: 119.214964,
+        geo_source: "xingfuli",
+      },
+      latest: { annual_yield_pct: 4.1, net_annual_yield_pct: 3.4, sale_unit_median: 13500 },
+    },
+    {
+      community: {
+        id: 3,
+        city: "福州",
+        district: "高新区",
+        display_name: "群升江山城",
+        search_keyword: "群升江山城",
+        fang_newcode: "2212002310",
+        latitude: 26.038,
+        longitude: 119.205,
+        geo_source: "xingfuli",
+      },
+      latest: { annual_yield_pct: 2.3, net_annual_yield_pct: 1.9, sale_unit_median: 19000 },
+    },
+  ];
+
+  const loc = extractCommunityLocation(items[0]);
+  assert.equal(loc.hasCoords, true);
+  assert.equal(loc.address, "高新大道1号");
+
+  const compounds = groupMapCompounds(items, "gross_yield");
+  assert.equal(compounds.length, 2);
+  const zhonghai = compounds.find((c) => c.fangNewcode === "2212151916");
+  assert.equal(zhonghai.tracks.length, 2);
+  assert.equal(zhonghai.bestGross, 4.1);
+  assert.equal(zhonghai.primaryId, 2);
+
+  const nearest = findNearestCompounds(items[0], items, 3);
+  assert.equal(nearest.length, 1);
+  assert.equal(nearest[0].communityId, 3);
+  assert.ok(nearest[0].distanceKm > 1.0 && nearest[0].distanceKm < 2.2);
+
+  const distMap = buildDistrictMetricMap(gj, items, [], "gross_yield");
+  const minhou = distMap.get("闽侯县");
+  assert.equal(minhou.count, 3);
+  assert.deepEqual(minhou.subLabels, ["高新区"]);
+  assert.equal(minhou.metricValue, 3.6);
+
+  const amap = buildAmapExternalUrl(119.214964, 26.049046, "中海寰宇");
+  assert.match(amap, /^https:\/\/uri\.amap\.com\/marker\?position=119\.214964,26\.049046&name=/);
 });

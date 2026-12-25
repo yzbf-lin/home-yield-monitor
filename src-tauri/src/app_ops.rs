@@ -1,5 +1,9 @@
 use crate::config::AppPaths;
 use crate::db::SyncRecoveryPolicy;
+use crate::geo::{
+    clear_tile_cache, fetch_or_cache_map_tile, geocode_single_community, get_tile_cache_stats,
+    resolve_city_boundary, GeocodeCoordinator, MapTileResponse,
+};
 use crate::scheduler::{get_windows_task_status, read_recent_logs};
 use crate::service::{
     parse_batch_add_items, AddCommunityInput, HomeViewerService, SyncCoordinator,
@@ -46,6 +50,7 @@ impl ExportPayload {
 pub(crate) struct AppRuntime {
     pub(crate) service: Arc<HomeViewerService>,
     pub(crate) coordinator: Arc<SyncCoordinator>,
+    pub(crate) geocoder: Arc<GeocodeCoordinator>,
     pub(crate) updater: Arc<UpdateManager>,
     pub(crate) paths: AppPaths,
     pub(crate) close_to_tray: Arc<AtomicBool>,
@@ -69,10 +74,12 @@ impl AppRuntime {
         let paths = service.paths.clone();
         let initial_close_to_tray = service.load_desktop_behavior().close_to_tray;
         let coordinator = Arc::new(SyncCoordinator::new(Arc::clone(&service)));
+        let geocoder = Arc::new(GeocodeCoordinator::new(Arc::clone(&service)));
         let updater = UpdateManager::new(paths.clone());
         Ok(Self {
             service,
             coordinator,
+            geocoder,
             updater,
             paths,
             close_to_tray: Arc::new(AtomicBool::new(initial_close_to_tray)),
@@ -109,6 +116,7 @@ impl AppRuntime {
         let mut data = self.service.get_overview(days).map_err(|e| e.to_string())?;
         if let Some(obj) = data.as_object_mut() {
             obj.insert("sync_state".into(), json!(self.coordinator.status()));
+            obj.insert("geocode_state".into(), json!(self.geocoder.status()));
             obj.insert("schedule".into(), get_windows_task_status(&self.paths));
             obj.insert("desktop_behavior".into(), self.desktop_behavior_payload());
         }
@@ -350,6 +358,55 @@ impl AppRuntime {
             "briefing": briefing,
             "delivery": delivery,
         }))
+    }
+
+    pub(crate) fn city_map_boundary_payload(&self, city: &str) -> Result<Value, String> {
+        resolve_city_boundary(&self.service, city).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn geocode_community_payload(
+        &self,
+        community_id: i64,
+        force: bool,
+    ) -> Result<Value, OpError> {
+        geocode_single_community(&self.service, community_id, force).map_err(|e| {
+            let msg = e.to_string();
+            if msg == "小区不存在" {
+                OpError::NotFound(msg)
+            } else {
+                OpError::Internal(msg)
+            }
+        })
+    }
+
+    pub(crate) fn start_geocode_batch_payload(
+        &self,
+        city: Option<String>,
+        force: bool,
+    ) -> Value {
+        let started = self.geocoder.start_batch(city, force);
+        json!({
+            "started": started,
+            "geocode_state": self.geocoder.status(),
+        })
+    }
+
+    pub(crate) fn map_tile_payload(
+        &self,
+        layer: &str,
+        z: u8,
+        x: u32,
+        y: u32,
+    ) -> Result<MapTileResponse, String> {
+        fetch_or_cache_map_tile(&self.paths, layer, z, x, y).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn map_tile_cache_stats_payload(&self) -> Value {
+        get_tile_cache_stats(&self.paths)
+    }
+
+    pub(crate) fn clear_map_tile_cache_payload(&self) -> Result<Value, String> {
+        clear_tile_cache(&self.paths).map_err(|e| e.to_string())
     }
 
     pub(crate) fn install_update_and_schedule_exit<F>(&self, on_exit: F) -> Result<Value, String>

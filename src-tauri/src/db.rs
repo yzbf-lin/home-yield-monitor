@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS communities (
     tx_cost_pct REAL NOT NULL DEFAULT 3.0,
     enabled INTEGER NOT NULL DEFAULT 1,
     notes TEXT NOT NULL DEFAULT '',
+    latitude REAL,
+    longitude REAL,
+    geo_source TEXT NOT NULL DEFAULT '',
+    geo_address TEXT NOT NULL DEFAULT '',
+    geo_bizcircle TEXT NOT NULL DEFAULT '',
+    geo_updated_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -181,6 +187,19 @@ CREATE TABLE IF NOT EXISTS market_briefings (
 
 CREATE INDEX IF NOT EXISTS idx_briefings_date
     ON market_briefings(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS city_boundaries (
+    cache_key TEXT PRIMARY KEY,
+    city TEXT NOT NULL,
+    province TEXT NOT NULL DEFAULT '',
+    adcode TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'city',
+    center_lng REAL,
+    center_lat REAL,
+    bbox_json TEXT NOT NULL DEFAULT '[]',
+    geojson TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +263,12 @@ impl Database {
                     ("vacancy_months", "REAL NOT NULL DEFAULT 0.5"),
                     ("annual_holding_cost_sqm", "REAL NOT NULL DEFAULT 12.0"),
                     ("tx_cost_pct", "REAL NOT NULL DEFAULT 3.0"),
+                    ("latitude", "REAL"),
+                    ("longitude", "REAL"),
+                    ("geo_source", "TEXT NOT NULL DEFAULT ''"),
+                    ("geo_address", "TEXT NOT NULL DEFAULT ''"),
+                    ("geo_bizcircle", "TEXT NOT NULL DEFAULT ''"),
+                    ("geo_updated_at", "TEXT NOT NULL DEFAULT ''"),
                 ],
             ),
             (
@@ -310,6 +335,28 @@ impl Database {
             tx_cost_pct: row.get("tx_cost_pct")?,
             enabled: row.get::<_, i64>("enabled")? != 0,
             notes: row.get("notes")?,
+            latitude: row.get::<_, Option<f64>>("latitude").ok().flatten(),
+            longitude: row.get::<_, Option<f64>>("longitude").ok().flatten(),
+            geo_source: row
+                .get::<_, Option<String>>("geo_source")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            geo_address: row
+                .get::<_, Option<String>>("geo_address")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            geo_bizcircle: row
+                .get::<_, Option<String>>("geo_bizcircle")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            geo_updated_at: row
+                .get::<_, Option<String>>("geo_updated_at")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })
@@ -327,8 +374,9 @@ impl Database {
                 room_counts, title_include_keywords, title_exclude_keywords,
                 dedup_similar, sale_discount_pct, vacancy_months,
                 annual_holding_cost_sqm, tx_cost_pct,
-                enabled, notes, created_at, updated_at
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)
+                enabled, notes, latitude, longitude, geo_source, geo_address, geo_bizcircle, geo_updated_at,
+                created_at, updated_at
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31)
             "#,
             params![
                 comm.display_name,
@@ -354,6 +402,12 @@ impl Database {
                 comm.tx_cost_pct,
                 if comm.enabled { 1 } else { 0 },
                 comm.notes,
+                comm.latitude,
+                comm.longitude,
+                comm.geo_source,
+                comm.geo_address,
+                comm.geo_bizcircle,
+                comm.geo_updated_at,
                 now,
                 now,
             ],
@@ -406,8 +460,10 @@ impl Database {
                 room_counts=?14, title_include_keywords=?15, title_exclude_keywords=?16,
                 dedup_similar=?17, sale_discount_pct=?18, vacancy_months=?19,
                 annual_holding_cost_sqm=?20, tx_cost_pct=?21,
-                enabled=?22, notes=?23, updated_at=?24
-            WHERE id=?25
+                enabled=?22, notes=?23,
+                latitude=?24, longitude=?25, geo_source=?26, geo_address=?27, geo_bizcircle=?28, geo_updated_at=?29,
+                updated_at=?30
+            WHERE id=?31
             "#,
             params![
                 comm.display_name,
@@ -433,6 +489,12 @@ impl Database {
                 comm.tx_cost_pct,
                 if comm.enabled { 1 } else { 0 },
                 comm.notes,
+                comm.latitude,
+                comm.longitude,
+                comm.geo_source,
+                comm.geo_address,
+                comm.geo_bizcircle,
+                comm.geo_updated_at,
                 now,
                 community_id,
             ],
@@ -1357,5 +1419,121 @@ impl Database {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn update_community_geo(
+        &self,
+        community_id: i64,
+        latitude: Option<f64>,
+        longitude: Option<f64>,
+        geo_source: &str,
+        geo_address: &str,
+        geo_bizcircle: &str,
+    ) -> Result<Option<Community>> {
+        let now = now_iso();
+        let conn = self.connect()?;
+        let affected = conn.execute(
+            r#"
+            UPDATE communities SET
+                latitude = COALESCE(?1, latitude),
+                longitude = COALESCE(?2, longitude),
+                geo_source = CASE WHEN ?3 != '' THEN ?3 ELSE geo_source END,
+                geo_address = CASE WHEN ?4 != '' THEN ?4 ELSE geo_address END,
+                geo_bizcircle = CASE WHEN ?5 != '' THEN ?5 ELSE geo_bizcircle END,
+                geo_updated_at = ?6,
+                updated_at = ?6
+            WHERE id = ?7
+            "#,
+            params![
+                latitude,
+                longitude,
+                geo_source.trim(),
+                geo_address.trim(),
+                geo_bizcircle.trim(),
+                now,
+                community_id,
+            ],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        self.get_community(community_id)
+    }
+
+    pub fn get_city_boundary(&self, cache_key: &str) -> Result<Option<Value>> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT cache_key, city, province, adcode, level, center_lng, center_lat, bbox_json, geojson, fetched_at
+             FROM city_boundaries WHERE cache_key = ?1",
+            params![cache_key],
+            |row| {
+                let bbox_raw: String = row.get(7)?;
+                let gj_raw: String = row.get(8)?;
+                let center_lng: Option<f64> = row.get(5)?;
+                let center_lat: Option<f64> = row.get(6)?;
+                Ok(json!({
+                    "cache_key": row.get::<_, String>(0)?,
+                    "city": row.get::<_, String>(1)?,
+                    "province": row.get::<_, String>(2)?,
+                    "adcode": row.get::<_, String>(3)?,
+                    "level": row.get::<_, String>(4)?,
+                    "center": match (center_lng, center_lat) {
+                        (Some(x), Some(y)) => json!([x, y]),
+                        _ => Value::Null,
+                    },
+                    "bbox": serde_json::from_str::<Value>(&bbox_raw).unwrap_or_else(|_| json!([])),
+                    "geojson": serde_json::from_str::<Value>(&gj_raw).unwrap_or_else(|_| json!({})),
+                    "fetched_at": row.get::<_, String>(9)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_city_boundary(
+        &self,
+        cache_key: &str,
+        city: &str,
+        province: &str,
+        adcode: &str,
+        level: &str,
+        center: Option<(f64, f64)>,
+        bbox: &[f64],
+        geojson: &Value,
+    ) -> Result<()> {
+        let conn = self.connect()?;
+        let now = now_iso();
+        conn.execute(
+            r#"
+            INSERT INTO city_boundaries (
+                cache_key, city, province, adcode, level, center_lng, center_lat, bbox_json, geojson, fetched_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                city = excluded.city,
+                province = excluded.province,
+                adcode = excluded.adcode,
+                level = excluded.level,
+                center_lng = excluded.center_lng,
+                center_lat = excluded.center_lat,
+                bbox_json = excluded.bbox_json,
+                geojson = excluded.geojson,
+                fetched_at = excluded.fetched_at
+            "#,
+            params![
+                cache_key,
+                city,
+                province,
+                adcode,
+                level,
+                center.map(|c| c.0),
+                center.map(|c| c.1),
+                serde_json::to_string(bbox)?,
+                serde_json::to_string(geojson)?,
+                now,
+            ],
+        )?;
+        Ok(())
     }
 }

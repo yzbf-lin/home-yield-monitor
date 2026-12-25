@@ -110,6 +110,18 @@ pub struct Community {
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub geo_source: String,
+    #[serde(default)]
+    pub geo_address: String,
+    #[serde(default)]
+    pub geo_bizcircle: String,
+    #[serde(default)]
+    pub geo_updated_at: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -198,6 +210,10 @@ pub struct BenchmarkInfo {
     pub source_url: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -3,6 +3,7 @@ import {
   percentile,
   escapeHtml,
   canonicalSourceId,
+  snapshotSummary,
   renderSourceBadge,
   computeNetYieldPreview,
   scopeColor,
@@ -480,7 +481,7 @@ export function renderRuler(grossYield, netYield, ratioN) {
     pin.classList.add("hidden");
     netPin.classList.add("hidden");
     if (glow) glow.style.width = "0%";
-    verdict.textContent = "待采集数据后自动定位收益率区间";
+    verdict.textContent = snapshotSummary(getSelectedItem()?.latest).notice;
     return;
   }
 
@@ -557,6 +558,7 @@ export function renderNetWaterfall() {
 export function renderTrendChart() {
   const box = $("trendChartBox");
   const metric = state.trendMetric;
+  const hasSnapshots = state.selectedHistory?.length || getSelectedItem()?.latest;
 
   if (metric === "district_12m_price") {
     const item = getSelectedItem();
@@ -581,7 +583,9 @@ export function renderTrendChart() {
       (h) => h.sale_count_valid != null || h.rent_count_valid != null
     );
     if (!rows.length) {
-      box.innerHTML = '<div class="empty-hint">暂无挂牌库存快照数据，点击上方「采集此小区」立即获取今日数据。</div>';
+      box.innerHTML = hasSnapshots
+        ? '<div class="empty-hint">暂无可展示的挂牌库存数据。</div>'
+        : '<div class="empty-hint">暂无挂牌库存快照数据，点击上方「采集此小区」立即获取今日数据。</div>';
       return;
     }
     if ($("trendSubtitle")) {
@@ -652,7 +656,9 @@ export function renderTrendChart() {
   );
 
   if (!rows.length) {
-    box.innerHTML = '<div class="empty-hint">暂无历史快照数据，点击上方「采集此小区」立即获取今日数据。</div>';
+    box.innerHTML = hasSnapshots
+      ? '<div class="empty-hint">当前指标暂无有效数据。</div>'
+      : '<div class="empty-hint">暂无历史快照数据，点击上方「采集此小区」立即获取今日数据。</div>';
     return;
   }
 
